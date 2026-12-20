@@ -23,6 +23,20 @@ with sync_playwright() as p:
         if view == 'Concentration':
             page.locator('#group').select_option('sector')
             page.wait_for_load_state('networkidle')
+        if view == 'Performance' and page.locator('#historyWindow').count():
+            page.wait_for_selector('#annualReturnChart .main-svg')
+            assert page.locator('.js-plotly-plot').count() == 5
+            months = page.evaluate("document.getElementById('growthChart').data[0].x.length")
+            page.locator('#historyWindow').select_option('all')
+            assert page.evaluate("document.getElementById('monthlyGainChart').data[0].x.length") == months
+            page.locator('#historyWindow').select_option('60')
+            assert page.evaluate("document.getElementById('monthlyGainChart').data[0].x.length") == min(60, months)
+            page.locator('summary').click()
+            page.wait_for_selector('#importedHistoryTable.tabulator')
+            page.set_viewport_size({'width': 390, 'height': 844})
+            page.wait_for_timeout(300)
+            assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth + 2')
+            page.set_viewport_size({'width': 1440, 'height': 1000})
         if view == 'Risk analysis':
             page.get_by_role('button', name='Calculate scenario').click()
             page.wait_for_load_state('networkidle')

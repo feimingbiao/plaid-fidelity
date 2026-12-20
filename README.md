@@ -78,7 +78,7 @@ Use the same browser URL. If running the Python backend in WSL, Windows can norm
 - **Options:** expiration calendar, underlying, strike, call/put, signed quantity, market value and illustrative short-assignment notional. Notional assumes 100 units per contract; `/api/options?multiplier=...` can change the assumption. Adjusted deliverables must be verified separately.
 - **Short positions:** non-option, non-derivative holdings with negative quantity or short tax lots. No unverified short P/L is invented.
 - **Concentration:** security, sector, or account; gross weights are absolute market values within each currency. Unknown sectors are retained. Fund look-through and option delta exposure are not available.
-- **Performance:** end-of-day UTC snapshots, observed balance changes and balance drawdowns, with recovery-to-observed-peak in the API. Comparison resets on account-set changes or missing balances. History begins with the first local snapshot.
+- **Performance:** imported Fidelity monthly history with growth, annual and monthly gain/loss, net income, and estimated annual returns. Includes 5-year, 10-year, and full-history monthly windows. Without an import, shows observed daily snapshot balances and drawdowns.
 - **Risk analysis:** user-selected linear price shocks, with a separate UVIX/UVXY product-price shock. Cash equivalents stay flat. Options, unknown derivatives and ambiguous short signs are excluded and counted. This is a scenario calculation, not an options-pricing, margin, Monte Carlo or volatility-path model.
 - **Transactions:** explicitly fetch a selected range (last 730 days maximum), with pagination. Displays the most recently fetched range; all fetched batches are retained in SQLite. Initial history can be incomplete while Plaid loads it. No tax-lot matching or realized-gain inference.
 - **Diagnostics:** data coverage and Plaid request IDs for support. No credentials.
@@ -89,7 +89,23 @@ Missing data is **N/A**, not zero. A successful Plaid response with empty holdin
 
 Reported net balance is known assets minus known credit/loan balances. It is not necessarily complete net worth: only connected accounts are visible, some balances may be missing, and account relationships may create overlap (for example, a retirement plan and a BrokerageLink subaccount). The app does not automatically deduplicate overlapping accounts. Account names and per-account balances are shown for review.
 
-Long unrealized gain is reported market value minus supplied total cost basis. Missing basis is excluded; short-position basis conventions are not assumed. Daily trading P/L and cash-flow-adjusted returns are unavailable. Deposits, withdrawals, transfers, fees and changed account coverage can affect observed balance change and drawdown. Prices are institution-reported, not live quotes. Currency totals remain separate; there is no FX conversion. Option assignment notional is not maximum loss or a margin requirement.
+Long unrealized gain is reported market value minus supplied total cost basis. Missing basis is excluded; short-position basis conventions are not assumed. Daily trading P/L is unavailable. Imported monthly history provides cash-flow-adjusted dollar gains and estimated returns with a mid-month cash-flow assumption. Deposits, withdrawals, transfers, fees and changed account coverage can affect observed balance change and drawdown. Prices are institution-reported, not live quotes. Currency totals remain separate; there is no FX conversion. Option assignment notional is not maximum loss or a margin requirement.
+
+## Import historical performance
+
+First, sign in to Fidelity and open the **Performance** tab. Select **All Accounts** and the full available history, then download the **Balance change** details at **Monthly** frequency as `Balance_change_detail.csv`. Download the complete history each time, since importing replaces the saved historical window.
+
+Import the downloaded file:
+
+```bash
+python scripts/import_balance_history.py "<path>/Balance_change_detail.csv"
+```
+
+Open **Performance** after importing (restart an already-running backend after installing this code). No Plaid fetch is needed. The importer reads Fidelity's **All Accounts** monthly Balance change export, handles its metadata, totals, signed currency amounts and partial-month dates, and saves the validated window in the configured SQLite database. Re-running replaces the imported window atomically, so overlapping months are not duplicated. Use a complete export each time; gaps, duplicate months and malformed amounts are rejected. Existing Plaid snapshots remain available separately in the API.
+
+Gain/loss equals ending balance minus beginning balance minus net deposits, where withdrawals retain their negative sign. The growth chart shows ending balance, cumulative gain, initial capital plus cumulative net deposits, and cumulative dividends plus signed interest. Interest charges are included as exported; the file does not identify short borrowing fees separately. Source reconciliation differences are shown in the expandable monthly-data section.
+
+Estimated annual returns compound monthly gain divided by opening balance plus half of net deposits. This assumes cash flows occur at mid-month; actual cash-flow dates and Fidelity-reported returns are absent from the CSV. Partial periods are marked with `*` and are not annualized. Returns are unavailable when the estimated capital denominator is nonpositive or consecutive balances do not join. Imported All Accounts history is USD and is not automatically spliced with Plaid account balances, which may cover different accounts.
 
 ## Local storage and history
 

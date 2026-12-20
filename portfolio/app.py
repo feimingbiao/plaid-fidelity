@@ -8,6 +8,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from pydantic import BaseModel, Field, model_validator
 
 from . import analytics, storage
+from .history import build_history
 from .config import ROOT
 from .plaid import PlaidClient, PlaidError
 
@@ -84,7 +85,7 @@ def concentration(group_by: str = Query('security', pattern='^(security|sector|a
 
 @app.get('/api/performance')
 def performance():
-    return {'note': 'Observed end-of-day UTC account balances, not investment returns. Deposits, withdrawals and account changes affect this series. Missing balances or account-set changes reset comparison. No historical backfill is implied.',
+    return {'historical': build_history(storage.historical_window()), 'note': 'Observed end-of-day UTC account balances, not investment returns. Deposits, withdrawals and account changes affect this series. Missing balances or account-set changes reset comparison. No historical backfill is implied.',
             'history': analytics.performance(storage.snapshots())}
 
 

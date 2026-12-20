@@ -150,6 +150,7 @@ async function load() {
   ]);
   const currencies = [
     ...new Set([
+      "USD",
       ...state.overview.totals.map((r) => r.currency),
       ...state.positions.map((r) => r.currency),
     ]),
@@ -521,6 +522,10 @@ async function render() {
   } else if (state.view === "Performance") {
     const data = await api("/performance");
     if (generation !== state.generation) return;
+    if (data.historical) {
+      renderHistoricalPerformance(root, data.historical);
+      return;
+    }
     const history = data.history.filter(sameCurrency);
     root.innerHTML =
       note(data.note) +
@@ -698,3 +703,130 @@ $("sync").onclick = async () => {
   }
 };
 load().catch((e) => status(e.message, true));
+
+
+function renderHistoricalPerformance(root, history) {
+  if (state.currency !== history.currency) {
+    root.innerHTML = empty("History is available in USD", "Select USD to view the imported All Accounts balance history.");
+    return;
+  }
+  const months = history.monthly;
+  const last = months[months.length - 1];
+  const panel = (id, title, cls = "") => `<section class="panel ${cls}"><h2>${title}</h2><div id="${id}" class="plot"></div></section>`;
+  root.innerHTML =
+    `<p class="note">${escapeText(history.source)} · ${escapeText(history.scope)} · ${escapeText(history.start_date)} – ${escapeText(history.end_date)} · ${months.length} monthly observations</p>` +
+    cards([
+      ["Ending balance", money(last.ending_balance), `As of ${history.end_date}`],
+      ["Total gain / loss", money(last.total_gain), "Since the start of the imported window"],
+      ["Net contributed capital", money(last.balance_without_trade), "Initial balance plus net deposits"],
+      ["Dividends + net interest", money(last.total_income), "Cumulative income, including signed interest"],
+    ]) +
+    `<div class="toolbar"><label>Monthly chart window <select id="historyWindow"><option value="60">Last 5 years</option><option value="120">Last 10 years</option><option value="all">All history</option></select></label><span class="muted">Growth and annual charts show the full history. Click a legend to toggle a series.</span></div>` +
+    '<div class="performance-top">' +
+    panel("growthChart", "Growth Over Time ($)", "performance-growth") +
+    panel("annualGainChart", "Annual Gain/Loss ($)") +
+    panel("incomeChart", "Monthly Dividends and Net Interest ($)") + '</div>' +
+    '<div class="performance-bottom">' +
+    panel("monthlyGainChart", "Monthly Gain/Loss ($)") +
+    panel("annualReturnChart", "Estimated Annual Investment Return (%)") + '</div>' +
+    note(history.note) +
+    '<details class="panel"><summary>Source reconciliation and monthly data</summary>' +
+    history.warnings.map(w => `<p class="note">${escapeText(w)}</p>`).join("") +
+    '<p class="note">Partial periods are marked *. The export does not identify short borrowing fees separately; signed interest is included as provided.</p><div id="importedHistoryTable"></div></details>';
+  const axis = { gridcolor: "#e5eaf3", zerolinecolor: "#8a929d", tickformat: "~s", automargin: true };
+  const layout = {
+    margin: { t: 55, r: 20, b: 45, l: 65 },
+    xaxis: { showgrid: false, automargin: true }, yaxis: axis,
+    legend: { orientation: "h", x: 1, xanchor: "right", y: 1.14 },
+    hovermode: "x unified",
+    hoverlabel: {
+      bgcolor: "#ffffff",
+      bordercolor: "#65778a",
+      font: { color: "#162536", size: 13 },
+    },
+  };
+  plot("growthChart", [
+    ["Ending Balance", "ending_balance", "#50afd1"],
+    ["Total Gain", "total_gain", "#555b8b"],
+    ["Balance Without Trade", "balance_without_trade", "#77cf9c"],
+    ["Total Dividends + Net Interest", "total_income", "#fa8950"],
+  ].map(([name, field, color]) => ({
+    type: "scatter", mode: "lines", name,
+    x: months.map(r => r.date), y: months.map(r => r[field]),
+    line: { color, width: 3 },
+    hovertemplate: "%{y:$,.2f}<extra>%{fullData.name}</extra>",
+  })), {
+    ...layout,
+    height: 700,
+    legend: { ...layout.legend, font: { size: 14, color: "#162536" } },
+    yaxis: {
+      ...axis,
+      showgrid: true,
+      gridcolor: "#dfe6f2",
+      gridwidth: 1,
+      nticks: 10,
+      ticks: "outside",
+      ticklen: 5,
+      tickcolor: "#8a929d",
+      minor: {
+        showgrid: true,
+        gridcolor: "#f0f3fa",
+        gridwidth: 1,
+        nticks: 5,
+        ticks: "outside",
+        ticklen: 3,
+        tickcolor: "#8a929d",
+      },
+    },
+  });
+  const annualLabels = history.annual.map(r => r.year + (r.partial ? "*" : ""));
+  const barColors = {
+    annualGainChart: "#397ec2",
+    monthlyGainChart: "#f28c38",
+    annualReturnChart: "#825fac",
+    incomeChart: "#50a6c2",
+  };
+  function bars(id, rows, key, name, annual = false, percent = false) {
+    const labels = annual ? annualLabels : rows.map(r => r.month + (r.partial ? "*" : ""));
+    plot(id, [{
+      type: "bar", name, x: labels, y: rows.map(r => r[key]),
+      marker: {
+        color: rows.map(r => r[key] < 0 ? "rgb(255, 0, 0)" : barColors[id]),
+      },
+      texttemplate: annual ? (percent ? "%{y:.1f}" : "%{y:.3~s}") : undefined,
+      textposition: "outside",
+      textfont: { size: annual ? 14 : 11, color: "#162536" },
+      textangle: annual ? -60 : "auto",
+      cliponaxis: false,
+      hovertemplate: `%{x}<br>${name}: %{y:,.2f}${percent ? "%" : " USD"}<extra></extra>`,
+    }], {
+      ...layout, height: annual && percent ? 400 : annual ? 300 : id === "monthlyGainChart" ? 400 : 300,
+      showlegend: false,
+      uniformtext: annual ? { minsize: 14, mode: "show" } : undefined,
+      xaxis: { type: "category", nticks: annual ? 8 : 6, showgrid: false, automargin: true },
+      yaxis: { ...axis, ticksuffix: percent ? "%" : "" },
+    });
+  }
+  bars("annualGainChart", history.annual, "gain", "Gain/Loss", true);
+  bars("annualReturnChart", history.annual, "estimated_return_pct", "Estimated return", true, true);
+  const drawMonthly = () => {
+    const value = $("historyWindow").value;
+    const selected = value === "all" ? months : months.slice(-Number(value));
+    bars("incomeChart", selected, "net_income", "Dividends + net interest");
+    bars("monthlyGainChart", selected, "gain", "Gain/Loss");
+  };
+  $("historyWindow").onchange = drawMonthly;
+  drawMonthly();
+  const details = root.querySelector("details");
+  details.addEventListener("toggle", () => {
+    if (details.open && !$("importedHistoryTable").classList.contains("tabulator")) {
+      table("importedHistoryTable", [...months].reverse(), [
+        col("Month", "month"), col("As of", "date"), col("Partial", "partial"),
+        numeric("Beginning balance", "beginning_balance"), numeric("Ending balance", "ending_balance"),
+        numeric("Net deposits", "net_flow"), numeric("Market change", "market_change"),
+        numeric("Dividends", "dividends"), numeric("Interest", "interest"),
+        numeric("Gain/loss", "gain"), numeric("Reconciliation", "reconciliation"),
+      ]);
+    }
+  });
+}
