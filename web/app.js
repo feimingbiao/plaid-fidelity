@@ -1,0 +1,700 @@
+"use strict";
+const views = [
+  "Overview",
+  "Positions",
+  "Options",
+  "Short positions",
+  "Concentration",
+  "Performance",
+  "Risk analysis",
+  "Transactions",
+  "Diagnostics",
+];
+const state = {
+  view: "Overview",
+  currency: "USD",
+  overview: null,
+  positions: [],
+  accounts: [],
+  generation: 0,
+};
+const $ = (id) => document.getElementById(id);
+const escapeText = (s) =>
+  String(s ?? "").replace(
+    /[&<>"']/g,
+    (c) =>
+      ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[
+        c
+      ],
+  );
+const fmt = (n, d = 2) =>
+  n === null || n === undefined
+    ? "N/A"
+    : Number(n).toLocaleString(undefined, {
+        minimumFractionDigits: d,
+        maximumFractionDigits: d,
+      });
+const money = (n) =>
+  n === null || n === undefined ? "N/A" : `${fmt(n)} ${state.currency}`;
+const sameCurrency = (r) => r.currency === state.currency;
+const note = (s) => `<p class="note">${escapeText(s)}</p>`;
+const empty = (
+  title = "No holdings supplied",
+  message = "Fetch from Plaid to load data. An empty holdings response does not mean there are no positions.",
+) =>
+  `<div class="empty"><strong>${escapeText(title)}</strong>${escapeText(message)}</div>`;
+let tables = [];
+async function api(path, body) {
+  const response = await fetch(
+    "/api" + path,
+    body === undefined
+      ? {}
+      : {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        },
+  );
+  const data = await response.json();
+  if (!response.ok)
+    throw Error(
+      typeof data.detail === "string"
+        ? data.detail
+        : JSON.stringify(data.detail),
+    );
+  return data;
+}
+function status(message, error = false) {
+  $("status").className = error ? "error" : "success";
+  $("status").textContent = message;
+}
+function table(id, rows, columns, groupBy, overrides = {}) {
+  const element = $(id);
+  if (!rows.length) {
+    element.innerHTML = empty(
+      "No rows available",
+      "No matching data is present in the saved snapshot.",
+    );
+    return;
+  }
+  const options = {
+    data: rows,
+    layout: "fitDataStretch",
+    height: 480,
+    pagination: true,
+    paginationSize: 25,
+    columnDefaults: { headerSort: true, formatter: "plaintext", minWidth: 105 },
+    columns,
+    ...overrides,
+  };
+  if (groupBy) {
+    options.groupBy = groupBy;
+    options.groupHeader = (value, count) =>
+      `${escapeText(value)} (${count} positions)`;
+  }
+  const instance = new Tabulator(element, options);
+  tables.push(instance);
+  return instance;
+}
+const col = (title, field, extra = {}) => ({ title, field, ...extra });
+const numeric = (title, field, d = 2) =>
+  col(title, field, {
+    hozAlign: "right",
+    sorter: "number",
+    formatter: (c) => fmt(c.getValue(), d),
+  });
+function positionColumns() {
+  return [
+    col("Account", "account", { headerFilter: "input", minWidth: 190 }),
+    col("Security", "security", { headerFilter: "input", minWidth: 220 }),
+    col("Symbol", "symbol", { headerFilter: "input" }),
+    numeric("Quantity", "quantity", 4),
+    numeric("Price", "price"),
+    numeric("Market value", "market_value"),
+    numeric("Cost basis", "cost_basis"),
+    numeric("Unrealized gain¹", "unrealized_gain"),
+    col("Currency", "currency"),
+    col("Price as of", "price_as_of"),
+  ];
+}
+function cards(items) {
+  return `<div class="cards">${items.map(([label, value, caption]) => `<div class="card"><div class="label">${escapeText(label)}</div><div class="value">${escapeText(value)}</div><div class="caption">${escapeText(caption)}</div></div>`).join("")}</div>`;
+}
+function plot(id, data, layout = {}) {
+  if (!data.length || !data.some((t) => t.x?.length || t.values?.length)) {
+    $(id).innerHTML = empty(
+      "No chart data",
+      "Collect snapshots or holdings to populate this chart.",
+    );
+    return;
+  }
+  Plotly.newPlot(
+    id,
+    data,
+    {
+      paper_bgcolor: "transparent",
+      plot_bgcolor: "transparent",
+      font: { family: "Segoe UI, Arial", color: "#65778a", size: 11 },
+      margin: { t: 25, r: 25, b: 75, l: 80 },
+      colorway: ["#117968", "#397ec2", "#d5a853", "#825fac", "#79bcb1"],
+      ...layout,
+    },
+    { responsive: true, displaylogo: false },
+  );
+}
+async function load() {
+  [state.overview, state.positions, state.accounts] = await Promise.all([
+    api("/overview"),
+    api("/positions"),
+    api("/accounts"),
+  ]);
+  const currencies = [
+    ...new Set([
+      ...state.overview.totals.map((r) => r.currency),
+      ...state.positions.map((r) => r.currency),
+    ]),
+  ].sort();
+  if (!currencies.length) currencies.push("USD");
+  if (!currencies.includes(state.currency)) state.currency = currencies[0];
+  $("currency").replaceChildren(
+    ...currencies.map((cur) => {
+      let o = document.createElement("option");
+      o.value = cur;
+      o.textContent = cur;
+      o.selected = cur === state.currency;
+      return o;
+    }),
+  );
+  $("asof").textContent = state.overview.captured_at
+    ? `Saved ${new Date(state.overview.captured_at).toLocaleString()} · ${state.overview.accounts_count} accounts · ${state.overview.positions_count} positions · data may predate capture`
+    : "No saved snapshot. Fetch from Plaid to begin.";
+  $("warnings").innerHTML = state.overview.warnings
+    .map((w) => `<div class="warning">${escapeText(w)}</div>`)
+    .join("");
+  await render();
+}
+async function render() {
+  const generation = ++state.generation;
+  tables.forEach((t) => t.destroy());
+  tables = [];
+  document.querySelectorAll(".js-plotly-plot").forEach((p) => Plotly.purge(p));
+  $("title").textContent = state.view;
+  document.querySelectorAll("nav button").forEach((b) => {
+    b.classList.toggle("active", b.textContent === state.view);
+    b.setAttribute(
+      "aria-current",
+      b.textContent === state.view ? "page" : "false",
+    );
+  });
+  const root = $("content");
+  root.innerHTML = "";
+  const rows = state.positions.filter(sameCurrency);
+  const total = state.overview.totals.find(sameCurrency) || {};
+  if (state.view === "Overview") {
+    root.innerHTML =
+      cards([
+        [
+          "Reported net balance",
+          money(total.net_reported_balance),
+          "Known assets less known liabilities; may be partial",
+        ],
+        [
+          "Known holdings value",
+          money(total.holdings_value),
+          "Signed position values supplied by Plaid",
+        ],
+        [
+          "Known long unrealized gain",
+          money(total.unrealized_gain_known_long_positions),
+          "Only positions with usable basis; excludes shorts",
+        ],
+        [
+          "Cash-equivalent holdings",
+          money(total.cash_equivalents),
+          "Reported cash-equivalent securities only",
+        ],
+      ]) +
+      note(
+        "Daily trading P/L: unavailable. Balance changes include deposits, withdrawals, and other cash flows.",
+      ) +
+      '<div class="grid"><div class="panel"><h2>Account balances</h2><div id="accountChart" class="plot"></div></div><div class="panel"><h2>Largest security exposures</h2><p class="note">Absolute market value, not delta-adjusted exposure</p><div id="allocationChart" class="plot"></div></div></div><div class="panel"><h2>Unrealized gains / losses over 10K</h2><p class="note">Aggregated by security across accounts in the selected currency. Securities with any unavailable unrealized gain (including short positions or missing basis) are excluded. This is unrealized gain/loss, not daily P/L.</p><div id="gainLossChart" class="plot"></div></div><div class="panel"><h2>Connected accounts</h2><div id="accountsTable"></div></div>';
+    const securityGains = new Map();
+    for (const row of rows) {
+      const key = row.security_id || row.symbol || row.security;
+      if (!securityGains.has(key)) {
+        securityGains.set(key, {
+          label: row.symbol || row.security,
+          security: row.security,
+          gain: 0,
+          complete: true,
+        });
+      }
+      const entry = securityGains.get(key);
+      if (row.unrealized_gain == null) entry.complete = false;
+      else entry.gain += row.unrealized_gain;
+    }
+    const gainLoss = [...securityGains.values()]
+      .filter((entry) => entry.complete && Math.abs(entry.gain) > 10000)
+      .sort((a, b) => b.gain - a.gain);
+    if (!gainLoss.length) {
+      $("gainLossChart").innerHTML = empty(
+        "No qualifying securities",
+        "No securities with complete gain/loss data exceed +10K or fall below −10K in this currency.",
+      );
+    } else {
+      plot("gainLossChart", [{
+        type: "bar",
+        x: gainLoss.map((entry) => entry.label),
+        y: gainLoss.map((entry) => entry.gain),
+        customdata: gainLoss.map((entry) => escapeText(entry.security)),
+        marker: {
+          color: gainLoss.map((entry) => entry.gain > 0 ? "#117968" : "#c04444"),
+        },
+        hovertemplate: `%{customdata}<br>Unrealized gain/loss: %{y:,.2f} ${escapeText(state.currency)}<extra></extra>`,
+      }], {
+        xaxis: { type: "category", categoryorder: "array", categoryarray: gainLoss.map((entry) => entry.label) },
+        yaxis: { title: { text: `Unrealized gain / loss (${state.currency})` }, zeroline: true, zerolinecolor: "#65778a", zerolinewidth: 1 },
+      });
+    }
+    const accounts = state.accounts
+      .filter(
+        (a) =>
+          (a.balances.iso_currency_code ||
+            a.balances.unofficial_currency_code ||
+            "UNKNOWN") === state.currency,
+      )
+      .map((a) => ({
+        name: a.name,
+        type: a.type,
+        subtype: a.subtype,
+        balance: a.balances.current,
+      }));
+    const known = accounts.filter((a) => a.balance != null);
+    plot(
+      "accountChart",
+      [
+        {
+          type: "bar",
+          x: known.map((a) => a.name),
+          y: known.map((a) => a.balance),
+          marker: { color: "#117968" },
+        },
+      ],
+      { yaxis: { title: { text: state.currency } } },
+    );
+    table("accountsTable", accounts, [
+      col("Account", "name", { minWidth: 270 }),
+      col("Type", "type"),
+      col("Subtype", "subtype"),
+      numeric("Reported balance", "balance"),
+    ]);
+    const allocation = await api("/concentration");
+    if (generation !== state.generation) return;
+    const chosen = allocation.filter(sameCurrency).slice(0, 10);
+    plot("allocationChart", [
+      {
+        type: "bar",
+        x: chosen.map((r) => r.label),
+        y: chosen.map((r) => r.gross_value),
+        marker: { color: "#397ec2" },
+      },
+    ]);
+  } else if (state.view === "Positions" || state.view === "Short positions") {
+    const shorts = state.view === "Short positions";
+    const selected = rows.filter(
+      (r) => !r.is_option && r.type !== "derivative" && r.short === shorts,
+    );
+    root.innerHTML =
+      note(
+        shorts
+          ? "Short stock and fund holdings only; options and other derivatives are excluded. Profit is unavailable without verified opening proceeds."
+          : "Long holdings, including stocks, ETFs, funds and cash equivalents, grouped by account. Options and other derivatives are excluded; short holdings appear under Short positions.",
+      ) +
+      note(
+        "¹ Unrealized gain = reported value − cost basis for non-short positions with both fields available. N/A is not zero.",
+      ) +
+      `<div class="panel"><div class="toolbar"><label>View <select id="positionMode"><option value="account">By account</option><option value="consolidated">Consolidated securities</option></select></label><span class="muted">${selected.length} account positions in this currency</span></div><div id="positionsTable"></div></div>`;
+    const draw = () => {
+      tables.forEach((t) => t.destroy());
+      tables = [];
+      if ($("positionMode").value === "account") {
+        table("positionsTable", selected, positionColumns(), "account");
+        return;
+      }
+      const grouped = new Map();
+      selected.forEach((r) => {
+        const key = r.security_id || r.security;
+        let g = grouped.get(key);
+        if (!g) {
+          g = {
+            security: r.security,
+            symbol: r.symbol,
+            quantity: 0,
+            market_value: 0,
+            cost_basis: 0,
+            unrealized_gain: 0,
+            currency: r.currency,
+            accounts: new Set(),
+          };
+          grouped.set(key, g);
+        }
+        g.accounts.add(r.account);
+        ["quantity", "market_value", "cost_basis", "unrealized_gain"].forEach(
+          (k) => {
+            g[k] = g[k] === null || r[k] === null ? null : g[k] + r[k];
+          },
+        );
+      });
+      table(
+        "positionsTable",
+        [...grouped.values()].map((r) => ({ ...r, accounts: r.accounts.size })),
+        [
+          col("Security", "security", { minWidth: 240 }),
+          col("Symbol", "symbol"),
+          numeric("Net quantity", "quantity", 4),
+          numeric("Market value", "market_value"),
+          numeric("Cost basis", "cost_basis"),
+          numeric("Unrealized gain¹", "unrealized_gain"),
+          numeric("Accounts", "accounts", 0),
+          col("Currency", "currency"),
+        ],
+      );
+    };
+    $("positionMode").onchange = draw;
+    draw();
+  } else if (state.view === "Options") {
+    const data = await api("/options");
+    if (generation !== state.generation) return;
+    const opts = data.positions.filter(sameCurrency);
+    root.innerHTML =
+      note(data.assumption) +
+      '<div class="panel"><h2>Expiration calendar</h2><p class="note">Each segment represents one account/contract position, regardless of quantity. Hover over a segment for contract details.</p><div id="expiryChart" class="plot"></div></div><div class="panel"><h2>Option contracts</h2><div class="toolbar"><label>Table filter <select id="optionFilter"><option value="all">All options</option><option value="short-put">Short puts</option><option value="short-call">Short calls</option></select></label><button id="clearOptionFilters">Clear table filters</button><span id="optionCount" class="muted"></span></div><p class="note">Negative quantities are short contracts. All contracts supplied in the snapshot are shown, including any past their expiration date. Use the column search fields to find an account or contract.</p><div id="optionsTable"></div></div>';
+    const dates = [...new Set(opts.map((o) => o.expiration || "Unknown expiration"))].sort();
+    plot(
+      "expiryChart",
+      opts.map((o, index) => ({
+        type: "bar",
+        name: o.security,
+        x: [o.expiration || "Unknown expiration"],
+        y: [1],
+        marker: {
+          color: `hsl(${(index * 137.508) % 360}, 62%, 48%)`,
+          line: { color: "#ffffff", width: 1 },
+        },
+        hovertemplate: [
+          `<b>${escapeText(o.security)}</b>`,
+          `Account: ${escapeText(o.account)}`,
+          `Symbol: ${escapeText(o.symbol || "N/A")}`,
+          `Position: ${o.short ? "Short" : o.quantity == null ? "Unknown" : "Long"} ${escapeText(o.option_type || "option")}`,
+          `Underlying: ${escapeText(o.underlying || "N/A")}`,
+          `Expiration: ${escapeText(o.expiration || "N/A")}`,
+          `Strike: ${fmt(o.strike)} ${escapeText(o.currency)}`,
+          `Quantity: ${fmt(o.quantity, 0)} contracts`,
+          `Price: ${fmt(o.price)} ${escapeText(o.currency)}`,
+          `Market value: ${fmt(o.market_value)} ${escapeText(o.currency)}`,
+          `Cost basis: ${fmt(o.cost_basis)} ${escapeText(o.currency)}`,
+        ].join("<br>") + "<extra></extra>",
+      })),
+      {
+        barmode: "stack",
+        showlegend: false,
+        hovermode: "closest",
+        hoverlabel: { namelength: -1 },
+        xaxis: {
+          type: "category",
+          categoryorder: "array",
+          categoryarray: dates,
+          title: { text: "Expiration date" },
+        },
+        yaxis: { title: { text: "Account/contract positions" }, dtick: 1 },
+      },
+    );
+    const optionTable = table("optionsTable", opts, [
+      col("Account", "account", { minWidth: 170, headerFilter: "input" }),
+      col("Contract", "security", { minWidth: 230, headerFilter: "input" }),
+      col("Underlying", "underlying", { headerFilter: "input" }),
+      col("Type", "option_type", {
+        headerFilter: (_cell, _onRendered, success) => {
+          const select = document.createElement("select");
+          select.setAttribute("aria-label", "Filter option type");
+          select.style.width = "100%";
+          select.style.margin = "0";
+          const placeholder = document.createElement("option");
+          placeholder.value = "";
+          placeholder.textContent = "Type…";
+          placeholder.hidden = true;
+          select.append(placeholder);
+          for (const type of ["put", "call"]) {
+            const option = document.createElement("option");
+            option.value = type;
+            option.textContent = type;
+            select.append(option);
+          }
+          select.addEventListener("change", () => success(select.value));
+          return select;
+        },
+        headerFilterFunc: "=",
+      }),
+      col("Expiration", "expiration"),
+      numeric("Strike", "strike"),
+      numeric("Quantity", "quantity"),
+      numeric("Market value", "market_value"),
+      numeric(
+        "Illustrative assignment notional",
+        "illustrative_assignment_notional",
+      ),
+      col("Symbol", "symbol", { headerFilter: "input" }),
+    ], undefined, {
+      paginationSize: 50,
+      paginationSizeSelector: [25, 50, 100, true],
+      paginationCounter: "rows",
+    });
+    $("optionCount").textContent = `${opts.length} contracts in this currency`;
+    $("clearOptionFilters").onclick = () => {
+      if (!optionTable) return;
+      optionTable.clearHeaderFilter();
+      optionTable.clearFilter();
+      $("optionFilter").value = "all";
+    };
+    $("optionFilter").onchange = () => {
+      if (!optionTable) return;
+      const selected = $("optionFilter").value;
+      if (selected === "all") optionTable.clearFilter();
+      else optionTable.setFilter((row) =>
+        row.short && row.option_type === (selected === "short-put" ? "put" : "call"),
+      );
+    };
+  } else if (state.view === "Concentration") {
+    root.innerHTML =
+      note(
+        "Weights use absolute reported market values within each currency. Options are valued at their reported premium value, not underlying or delta exposure. Unknown sectors remain Unknown.",
+      ) +
+      '<div class="panel"><div class="toolbar"><label>Group by <select id="group"><option value="security">Security</option><option value="sector">Sector</option><option value="account">Account</option></select></label></div><div id="concentrationChart" class="plot"></div><div id="concentrationTable"></div></div>';
+    let requestNumber = 0;
+    const draw = async () => {
+      const request = ++requestNumber;
+      const data = (
+        await api("/concentration?group_by=" + $("group").value)
+      ).filter(sameCurrency);
+      if (generation !== state.generation || request !== requestNumber) return;
+      tables.forEach((t) => t.destroy());
+      tables = [];
+      plot(
+        "concentrationChart",
+        [
+          {
+            type: "pie",
+            labels: data.map((r) => r.label),
+            values: data.map((r) => r.gross_value),
+            sort: false,
+            text: data.map((r) =>
+              r.gross_weight_pct > 2 ? escapeText(r.label) : "",
+            ),
+            textinfo: "text+percent",
+            textposition: "inside",
+            hovertemplate:
+              "%{label}<br>Gross market value: %{value:,.2f}<br>Weight: %{percent}<extra></extra>",
+            marker: {
+              colors: data.map((_, index) =>
+                `hsl(${(index * 137.508) % 360}, 62%, 48%)`,
+              ),
+              line: { color: "#ffffff", width: 1 },
+            },
+          },
+        ],
+        {
+          height: 540,
+          margin: { t: 20, r: 20, b: 20, l: 20 },
+          uniformtext: { minsize: 11, mode: "hide" },
+          legend: { font: { size: 11 } },
+        },
+      );
+      table("concentrationTable", data, [
+        col("Group", "label", { minWidth: 220 }),
+        numeric("Net market value", "net_value"),
+        numeric("Gross market value", "gross_value"),
+        numeric("Gross weight %", "gross_weight_pct"),
+      ]);
+    };
+    $("group").onchange = () => draw().catch((e) => status(e.message, true));
+    await draw();
+  } else if (state.view === "Performance") {
+    const data = await api("/performance");
+    if (generation !== state.generation) return;
+    const history = data.history.filter(sameCurrency);
+    root.innerHTML =
+      note(data.note) +
+      '<div class="panel"><h2>Observed portfolio balance</h2><div id="historyChart" class="plot"></div></div><div class="panel"><h2>Balance drawdown from observed peak</h2><div id="drawdownChart" class="plot"></div></div><div class="panel"><div id="historyTable"></div></div>';
+    plot("historyChart", [
+      {
+        type: "scatter",
+        mode: "lines+markers",
+        x: history.map((r) => r.date),
+        y: history.map((r) => r.net_reported_balance),
+        line: { color: "#117968" },
+      },
+    ]);
+    plot(
+      "drawdownChart",
+      [
+        {
+          type: "scatter",
+          mode: "lines+markers",
+          fill: "tozeroy",
+          x: history.map((r) => r.date),
+          y: history.map((r) => r.balance_drawdown_pct),
+          line: { color: "#b64542" },
+        },
+      ],
+      { yaxis: { title: { text: "Drawdown %" } } },
+    );
+    table("historyTable", history, [
+      col("Date (UTC)", "date"),
+      numeric("Reported net balance", "net_reported_balance"),
+      numeric("Change since previous day", "change_since_previous_day"),
+      numeric("Balance drawdown %", "balance_drawdown_pct"),
+      col("Coverage changed", "coverage_changed"),
+      numeric("Missing balances", "missing_balances", 0),
+    ]);
+  } else if (state.view === "Risk analysis") {
+    root.innerHTML =
+      '<div class="panel"><h2>Illustrative price-shock scenario</h2>' +
+      note(
+        "Apply independent one-step price changes. This is a sensitivity exercise, not a probability model or a forecast. The UVIX/UVXY input changes those product prices directly; it does not model VIX or daily leverage.",
+      ) +
+      '<div class="scenario-grid"><label>Other modeled assets<div id="marketValue" class="range-value">−20%</div><input aria-label="Market price shock" id="market" type="range" min="-100" max="100" value="-20"></label><label>UVIX / UVXY price change<div id="volValue" class="range-value">+100%</div><input aria-label="Volatility product price shock" id="vol" type="range" min="-100" max="500" value="100"></label></div><button id="runScenario" class="primary">Calculate scenario</button></div><div id="scenarioResult"></div>';
+    ["market", "vol"].forEach(
+      (id) =>
+        ($(id).oninput = () =>
+          ($(id === "market" ? "marketValue" : "volValue").textContent =
+            `${$(id).value}%`)),
+    );
+    $("runScenario").onclick = async () => {
+      try {
+        const data = await api("/scenario", {
+          market_shock: Number($("market").value) / 100,
+          volatility_shock: Number($("vol").value) / 100,
+        });
+        if (generation !== state.generation) return;
+        const r = data.results.find(sameCurrency);
+        $("scenarioResult").innerHTML =
+          note(data.assumptions) +
+          (r
+            ? cards([
+                [
+                  "Estimated value change",
+                  money(r.estimated_change),
+                  "Only modeled positions",
+                ],
+                [
+                  "Modeled gross value",
+                  money(r.modeled_gross_value),
+                  "Absolute market value",
+                ],
+                [
+                  "Modeled positions",
+                  r.modeled_positions,
+                  "Linear price sensitivity",
+                ],
+                [
+                  "Excluded positions",
+                  r.excluded_positions,
+                  "Options, missing inputs, or ambiguous shorts",
+                ],
+              ])
+            : empty());
+      } catch (e) {
+        status(e.message, true);
+      }
+    };
+  } else if (state.view === "Transactions") {
+    const data = await api("/transactions");
+    if (generation !== state.generation) return;
+    root.innerHTML =
+      note(data.note) +
+      '<div class="panel"><div class="toolbar"><label>From <input id="startDate" type="date"></label><label>Through <input id="endDate" type="date"></label><button id="syncTransactions">Fetch transactions</button></div><p class="note" id="transactionRange"></p><div id="transactionsTable"></div></div>';
+    const today = new Date(),
+      start = new Date();
+    start.setUTCDate(start.getUTCDate() - 30);
+    $("startDate").value = start.toISOString().slice(0, 10);
+    $("endDate").value = today.toISOString().slice(0, 10);
+    $("transactionRange").textContent = data.captured_at
+      ? `Range ${data.start_date} to ${data.end_date} · fetched ${new Date(data.captured_at).toLocaleString()}`
+      : "No transactions fetched yet.";
+    table(
+      "transactionsTable",
+      data.transactions.filter(
+        (t) =>
+          (t.iso_currency_code || t.unofficial_currency_code || "UNKNOWN") ===
+          state.currency,
+      ),
+      [
+        col("Date", "date"),
+        col("Account", "account", { minWidth: 180 }),
+        col("Description", "name", { minWidth: 240 }),
+        col("Symbol", "symbol"),
+        col("Type", "type"),
+        col("Subtype", "subtype"),
+        numeric("Quantity", "quantity", 4),
+        numeric("Price", "price"),
+        numeric("Amount", "amount"),
+        numeric("Fees", "fees"),
+      ],
+    );
+    $("syncTransactions").onclick = async () => {
+      const button = $("syncTransactions");
+      button.disabled = true;
+      try {
+        const result = await api("/transactions/sync", {
+          start_date: $("startDate").value,
+          end_date: $("endDate").value,
+        });
+        status(`Fetched ${result.count} transactions.`);
+        await render();
+      } catch (e) {
+        status(e.message, true);
+      } finally {
+        button.disabled = false;
+      }
+    };
+  } else {
+    const data = await api("/diagnostics");
+    if (generation !== state.generation) return;
+    root.innerHTML =
+      '<div class="panel"><h2>Latest snapshot diagnostics</h2>' +
+      note(
+        "HTTP success does not guarantee complete holdings. Use request IDs below when contacting Plaid support. Credentials are never returned to this page.",
+      ) +
+      '<pre id="diagnosticJson"></pre></div>';
+    $("diagnosticJson").textContent = JSON.stringify(data, null, 2);
+  }
+}
+views.forEach((view) => {
+  const button = document.createElement("button");
+  button.textContent = view;
+  button.onclick = () => {
+    state.view = view;
+    render().catch((e) => status(e.message, true));
+  };
+  $("nav").append(button);
+});
+$("currency").onchange = () => {
+  state.currency = $("currency").value;
+  render().catch((e) => status(e.message, true));
+};
+$("sync").onclick = async () => {
+  const button = $("sync");
+  button.disabled = true;
+  button.textContent = "Fetching…";
+  try {
+    await api("/sync", {});
+    await load();
+    status("Snapshot saved locally. Review data coverage below.");
+  } catch (e) {
+    status(e.message, true);
+  } finally {
+    button.disabled = false;
+    button.textContent = "Fetch from Plaid";
+  }
+};
+load().catch((e) => status(e.message, true));

@@ -1,0 +1,154 @@
+from datetime import date
+from threading import Lock
+
+from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+from pydantic import BaseModel, Field, model_validator
+
+from . import analytics, storage
+from .config import ROOT
+from .plaid import PlaidClient, PlaidError
+
+app = FastAPI(title='Local Fidelity Portfolio', version='1.0.0')
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=['localhost', '127.0.0.1', '[::1]', 'testserver'])
+sync_lock = Lock()
+
+
+@app.middleware('http')
+async def local_only(request: Request, call_next):
+    origin = request.headers.get('origin')
+    # No cross-origin browser reads or writes, including requests to localhost.
+    if origin and origin.rstrip('/') != str(request.base_url).rstrip('/'):
+        return JSONResponse({'detail': 'Cross-origin requests are not allowed'}, status_code=403)
+    if request.headers.get('sec-fetch-site') == 'cross-site':
+        return JSONResponse({'detail': 'Cross-site requests are not allowed'}, status_code=403)
+    response = await call_next(request)
+    response.headers['Cache-Control'] = 'no-store'
+    response.headers['X-Content-Type-Options'] = 'nosniff'
+    response.headers['X-Frame-Options'] = 'DENY'
+    return response
+
+
+@app.exception_handler(PlaidError)
+async def plaid_error(request, error):
+    return JSONResponse(status_code=502, content={'detail': str(error), 'request_id': error.request_id})
+
+
+@app.get('/api/health')
+def health():
+    return {'status': 'ok'}
+
+
+@app.post('/api/sync')
+def sync():
+    if not sync_lock.acquire(blocking=False):
+        raise HTTPException(409, 'A sync is already running')
+    try:
+        payload = PlaidClient().snapshot()
+        storage.save(payload)
+        return analytics.overview(storage.latest())
+    finally:
+        sync_lock.release()
+
+
+@app.get('/api/overview')
+def overview():
+    return analytics.overview(storage.latest())
+
+
+@app.get('/api/accounts')
+def accounts():
+    return (storage.latest() or {}).get('accounts', [])
+
+
+@app.get('/api/positions')
+def positions(account_id: str | None = None, symbol: str | None = None, short_only: bool = False):
+    rows = analytics.positions(storage.latest())
+    return [r for r in rows if (account_id is None or r['account_id'] == account_id)
+            and (symbol is None or (r['symbol'] or '').upper() == symbol.upper())
+            and (not short_only or r['short'])]
+
+
+@app.get('/api/options')
+def options(multiplier: int = Query(100, ge=1, le=10000)):
+    return {'assumption': f'Assignment notional assumes {multiplier} units per contract; verify adjusted deliverables. Not a loss estimate or margin requirement.',
+            'positions': analytics.option_positions(storage.latest(), multiplier)}
+
+
+@app.get('/api/concentration')
+def concentration(group_by: str = Query('security', pattern='^(security|sector|account)$')):
+    return analytics.concentration(storage.latest(), group_by)
+
+
+@app.get('/api/performance')
+def performance():
+    return {'note': 'Observed end-of-day UTC account balances, not investment returns. Deposits, withdrawals and account changes affect this series. Missing balances or account-set changes reset comparison. No historical backfill is implied.',
+            'history': analytics.performance(storage.snapshots())}
+
+
+class Scenario(BaseModel):
+    market_shock: float = Field(-0.2, ge=-1, le=10, allow_inf_nan=False)
+    volatility_shock: float = Field(1, ge=-1, le=20, allow_inf_nan=False)
+
+
+@app.post('/api/scenario')
+def scenario(body: Scenario):
+    return analytics.scenario(storage.latest(), body.market_shock, body.volatility_shock)
+
+
+class TransactionRange(BaseModel):
+    start_date: date
+    end_date: date
+
+    @model_validator(mode='after')
+    def dates(self):
+        if self.start_date > self.end_date or self.end_date > date.today():
+            raise ValueError('Use an ordered range ending today or earlier')
+        if (date.today() - self.start_date).days > 730:
+            raise ValueError('Request at most the last 730 days')
+        return self
+
+
+@app.post('/api/transactions/sync')
+def sync_transactions(body: TransactionRange):
+    if not sync_lock.acquire(blocking=False):
+        raise HTTPException(409, 'A sync is already running')
+    try:
+        payload = PlaidClient().transactions(body.start_date, body.end_date)
+        storage.save(payload, 'transaction_batches')
+        return {'count': len(payload['transactions']), 'request_id': payload['request_id']}
+    finally:
+        sync_lock.release()
+
+
+@app.get('/api/transactions')
+def transactions():
+    batch = storage.latest('transaction_batches')
+    if not batch:
+        return {'transactions': [], 'captured_at': None, 'note': 'No transactions fetched yet.'}
+    securities = {s['security_id']: s for s in batch['securities']}
+    names = {a['account_id']: a['name'] for a in accounts()}
+    rows = []
+    for t in batch['transactions']:
+        security = securities.get(t.get('security_id'), {})
+        rows.append({**t, 'account': names.get(t['account_id'], t['account_id']),
+                     'symbol': security.get('ticker_symbol'), 'security': security.get('name')})
+    return {**{k: batch[k] for k in ('captured_at', 'start_date', 'end_date')},
+            'transactions': rows, 'note': 'Latest requested date range only. Plaid may still be loading historical transactions; sync again later if incomplete.'}
+
+
+@app.get('/api/diagnostics')
+def diagnostics():
+    snapshot = storage.latest()
+    return {'snapshot': analytics.overview(snapshot),
+            'raw_counts': {k: len((snapshot or {}).get(k, [])) for k in ('accounts', 'holdings', 'securities')}}
+
+
+@app.get('/')
+def dashboard():
+    return FileResponse(ROOT / 'web' / 'index.html')
+
+
+app.mount('/static', StaticFiles(directory=ROOT / 'web'), name='static')

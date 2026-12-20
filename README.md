@@ -1,0 +1,111 @@
+# Local Fidelity portfolio dashboard
+
+Plaid → FastAPI → SQLite snapshots → HTML/JavaScript dashboard. A separate stdio MCP server reads the same API for AnythingLLM. Existing `fidelity_api.py`, `connect_plaid.py` and `get_plaid_token.py` remain usable.
+
+## Run on this machine / WSL
+
+```bash
+cd /home/fei/workspace/fidelity/plaid
+source /home/fei/venv/codex/bin/activate
+pip install -r requirements.txt
+python run_dashboard.py
+```
+
+Open **http://127.0.0.1:8000**. Click **Fetch from Plaid** to save a new snapshot. Reloading the page reads SQLite and does not call Plaid. Keep the terminal running. Stop with Ctrl+C. API documentation: http://127.0.0.1:8000/docs.
+
+The setup uses the existing `.env` beside the scripts:
+
+```dotenv
+PLAID_CLIENT_ID=...
+PLAID_SECRET=...
+PLAID_ACCESS_TOKEN=access-production-...
+```
+
+Do not use a Link token here. If authorization is needed, run `python connect_plaid.py`, open its printed URL, and authorize Fidelity. `.env` takes precedence over old exported values and is reread on each sync. API secrets are not sent to the dashboard or MCP client.
+
+The current implementation reads one authorized Plaid Item, including all accounts shared through that connection. Additional institutions require additional access tokens and are not yet configured.
+
+## Native Windows
+
+In PowerShell, from this project directory:
+
+```powershell
+py -3 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe run_dashboard.py
+```
+
+Use the same browser URL. If running the Python backend in WSL, Windows can normally access it through localhost forwarding. This app intentionally binds to loopback, not the LAN. It is for one trusted local user, not a multi-user hosted service.
+
+## Views
+
+- **Overview:** reported net account balance, supplied holdings value, known long-position unrealized gain, cash-equivalent holdings, account balances and largest security exposures.
+- **Positions:** security, quantity, reported price, market value, available basis, price date; filterable tables grouped by account or consolidated by security. Includes long stock, ETF, fund, cash-equivalent and other non-derivative holdings across brokerage, retirement and HSA accounts. Options and other derivatives are excluded; short holdings have their own view. Zero-quantity holdings are omitted.
+- **Options:** expiration calendar, underlying, strike, call/put, signed quantity, market value and illustrative short-assignment notional. Notional assumes 100 units per contract; `/api/options?multiplier=...` can change the assumption. Adjusted deliverables must be verified separately.
+- **Short positions:** non-option, non-derivative holdings with negative quantity or short tax lots. No unverified short P/L is invented.
+- **Concentration:** security, sector, or account; gross weights are absolute market values within each currency. Unknown sectors are retained. Fund look-through and option delta exposure are not available.
+- **Performance:** end-of-day UTC snapshots, observed balance changes and balance drawdowns, with recovery-to-observed-peak in the API. Comparison resets on account-set changes or missing balances. History begins with the first local snapshot.
+- **Risk analysis:** user-selected linear price shocks, with a separate UVIX/UVXY product-price shock. Cash equivalents stay flat. Options, unknown derivatives and ambiguous short signs are excluded and counted. This is a scenario calculation, not an options-pricing, margin, Monte Carlo or volatility-path model.
+- **Transactions:** explicitly fetch a selected range (last 730 days maximum), with pagination. Displays the most recently fetched range; all fetched batches are retained in SQLite. Initial history can be incomplete while Plaid loads it. No tax-lot matching or realized-gain inference.
+- **Diagnostics:** data coverage and Plaid request IDs for support. No credentials.
+
+## Financial interpretation
+
+Missing data is **N/A**, not zero. A successful Plaid response with empty holdings remains visibly flagged and is stored as an empty snapshot; old positions are never passed off as current. Failed requests leave the last saved snapshot intact.
+
+Reported net balance is known assets minus known credit/loan balances. It is not necessarily complete net worth: only connected accounts are visible, some balances may be missing, and account relationships may create overlap (for example, a retirement plan and a BrokerageLink subaccount). The app does not automatically deduplicate overlapping accounts. Account names and per-account balances are shown for review.
+
+Long unrealized gain is reported market value minus supplied total cost basis. Missing basis is excluded; short-position basis conventions are not assumed. Daily trading P/L and cash-flow-adjusted returns are unavailable. Deposits, withdrawals, transfers, fees and changed account coverage can affect observed balance change and drawdown. Prices are institution-reported, not live quotes. Currency totals remain separate; there is no FX conversion. Option assignment notional is not maximum loss or a margin requirement.
+
+## Local storage and history
+
+SQLite is stored in `data/portfolio.sqlite3` (ignored by Git), including raw account/holdings/securities payloads without credentials and transaction batches. All captures are retained; charts choose the final snapshot of each UTC day. Use Fetch from Plaid on the days you want to track. There is no background scheduler or paid `/investments/refresh` call.
+
+For a separate database, set `PORTFOLIO_DB` to an absolute path in `.env` or the environment. Stop the server before copying the database for backup. The database contains private financial data and is not encrypted by this app. Do not commit it.
+
+Plotly 3.0.1 and Tabulator 6.3.1 are vendored under `web/vendor`, including licenses. No CDN requests are made when viewing the dashboard. To redownload those pinned libraries: `python scripts/fetch_web_assets.py`.
+
+## AnythingLLM MCP
+
+1. Start `python run_dashboard.py` and fetch a snapshot.
+2. Generate the configuration for your Python installation:
+
+   ```bash
+   python scripts/mcp_config.py
+   ```
+
+   For **Windows AnythingLLM with Python in WSL**:
+
+   ```bash
+   python scripts/mcp_config.py --wsl
+   # If needed: python scripts/mcp_config.py --wsl --distro Ubuntu
+   ```
+
+3. Merge the generated `fidelity-portfolio` entry into the `mcpServers` object in AnythingLLM's `storage/plugins/anythingllm_mcp_servers.json`. Preserve other entries. On native Windows, run the generator with `.venv\Scripts\python.exe` so it generates Windows paths.
+4. Reload the MCP servers in AnythingLLM and enable the server's tools for your agent.
+
+The bridge uses stdio, so it does not open an additional network port. It supports overview, accounts, positions, options, concentration, history, transactions and illustrative scenarios. It cannot trade, refresh Plaid, change credentials, execute SQL, or write snapshots. Start the FastAPI server first; the MCP bridge does not start it for you. An optional `PORTFOLIO_API_URL` environment variable can select another **loopback** port.
+
+Example prompts: “List my short positions and their capture date”; “Which securities dominate gross USD exposure?”; “What information is missing from the portfolio?”; “Estimate a 20% price decline with UVXY up 100%, and explain exclusions.”
+
+The portfolio service and MCP run locally. To keep model inference local as well, use a local model in AnythingLLM; a cloud model provider may receive tool results.
+
+## Validation
+
+```bash
+pip install -r requirements-dev.txt
+python -m pytest -q
+```
+
+Tests use temporary databases and synthetic fixtures, not your credentials. They cover missing data, shorts, cost basis, currency separation, concentration, options, scenarios, history, API failure preservation, local-origin protection and transaction pagination.
+
+To run the browser smoke test against a running server:
+
+```bash
+python -m playwright install chromium
+python scripts/check_dashboard.py
+```
+
+This only reads cached data and exercises local calculations; it does not fetch from Plaid. To test the MCP protocol against the running API: `python scripts/check_mcp.py`.
+
+References: [Plaid Investments](https://plaid.com/docs/api/products/investments/), [AnythingLLM MCP configuration](https://docs.anythingllm.com/mcp-compatibility/overview), [FastAPI static files](https://fastapi.tiangolo.com/tutorial/static-files/).

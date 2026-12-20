@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "fidelity-portfolio": {
+      "command": "wsl.exe",
+      "args": [
+        "--exec",
+        "/home/fei/venv/fidelity/bin/python3",
+        "/home/fei/workspace/fidelity/plaid/portfolio_mcp.py"
+      ]
+    }
+  }
+}
