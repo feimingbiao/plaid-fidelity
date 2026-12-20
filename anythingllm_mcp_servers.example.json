@@ -4,8 +4,8 @@
       "command": "wsl.exe",
       "args": [
         "--exec",
-        "/home/fei/venv/fidelity/bin/python3",
-        "/home/fei/workspace/fidelity/plaid/portfolio_mcp.py"
+        "<venv-path>/bin/python3",
+        "<project-root>/portfolio_mcp.py"
       ]
     }
   }

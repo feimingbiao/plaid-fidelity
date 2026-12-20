@@ -108,6 +108,8 @@ Plotly 3.0.1 and Tabulator 6.3.1 are vendored under `web/vendor`, including lice
    python scripts/mcp_config.py
    ```
 
+   The generated paths are specific to your machine. The repository's `anythingllm_mcp_servers.example.json` shows the expected structure; use the generated configuration rather than copying the placeholders.
+
    For **Windows AnythingLLM with Python in WSL**:
 
    ```bash
