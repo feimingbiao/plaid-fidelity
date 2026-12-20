@@ -1,12 +1,46 @@
 # Local Fidelity portfolio dashboard
 
-Plaid → FastAPI → SQLite snapshots → HTML/JavaScript dashboard. A separate stdio MCP server reads the same API for AnythingLLM. Existing `fidelity_api.py`, `connect_plaid.py` and `get_plaid_token.py` remain usable.
+This project is a local personal-finance dashboard for retrieving and reviewing Fidelity portfolio data. It can report connected accounts, balances, investment holdings, options, short positions, concentration, transactions and historical portfolio snapshots. The dashboard stores snapshots in SQLite and uses a FastAPI backend plus HTML/JavaScript frontend to display them. A separate stdio MCP server lets tools such as AnythingLLM read the same local portfolio data.
+
+The project uses Plaid as a secure data-access intermediary for Fidelity. Plaid Link lets you authorize the specific Fidelity accounts and data that the app should read, and Plaid provides an access token for subsequent API requests. There is no publicly documented Fidelity consumer API that lets this project log in with or scrape account credentials. Directly calling a Fidelity website or mobile app API is not supported by a stable integration interface and can expose credentials or violate Fidelity's terms. Instead, this app obtains read-only portfolio data through Plaid's Investments API and does not place trades or change account settings.
+
+Existing `fidelity_test.py` and `connect_plaid.py` remain usable. `fidelity_test.py` is a read-only command-line check for accounts and positions; `connect_plaid.py` authorizes Fidelity and saves the Plaid access token.
+
+## Getting Plaid credentials
+
+1. Create or sign in to a [Plaid account](https://dashboard.plaid.com/) and open the Dashboard.
+2. In your Team or application settings, select the environment you will use:
+   - Use **Sandbox** while testing; it provides test institutions and credentials.
+   - Use **Production** to connect real Fidelity accounts. Production access requires Plaid approval and is subject to Plaid's requirements.
+3. Copy the environment's **client ID** and **secret** into `.env`:
+
+   ```dotenv
+   PLAID_CLIENT_ID=your-client-id
+   PLAID_SECRET=your-secret
+   ```
+
+4. Add the Fidelity access token by running:
+
+   ```bash
+   python connect_plaid.py
+   ```
+
+5. Open the printed local URL, select **Fidelity** in Plaid Link, and complete authorization. `connect_plaid.py` exchanges Plaid's temporary public token and writes the persistent access token to `.env` as `PLAID_ACCESS_TOKEN`.
+
+Do not put your client secret or access token in source control. Keep `.env` private; it is excluded by `.gitignore`. A `link-*` or `public-*` value is not an access token.
+
+To verify the production integration independently, run:
+
+```bash
+python fidelity_test.py
+python fidelity_test.py --dump-json
+```
+
+The `--dump-json` form prints private financial data, so use it only locally and avoid sharing its output.
 
 ## Run on this machine / WSL
 
 ```bash
-cd /home/fei/workspace/fidelity/plaid
-source /home/fei/venv/codex/bin/activate
 pip install -r requirements.txt
 python run_dashboard.py
 ```
