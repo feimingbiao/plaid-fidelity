@@ -136,7 +136,7 @@ function plot(id, data, layout = {}) {
       plot_bgcolor: "transparent",
       font: { family: "Segoe UI, Arial", color: "#65778a", size: 11 },
       margin: { t: 25, r: 25, b: 75, l: 80 },
-      colorway: ["#117968", "#397ec2", "#d5a853", "#825fac", "#79bcb1"],
+      colorway: ["#228b22", "#397ec2", "#d5a853", "#825fac", "#79bcb1"],
       ...layout,
     },
     { responsive: true, displaylogo: false },
@@ -249,7 +249,7 @@ async function render() {
         y: gainLoss.map((entry) => entry.gain),
         customdata: gainLoss.map((entry) => escapeText(entry.security)),
         marker: {
-          color: gainLoss.map((entry) => entry.gain > 0 ? "#117968" : "#c04444"),
+          color: gainLoss.map((entry) => entry.gain > 0 ? "#228b22" : "#c04444"),
         },
         hovertemplate: `%{customdata}<br>Unrealized gain/loss: %{y:,.2f} ${escapeText(state.currency)}<extra></extra>`,
       }], {
@@ -278,7 +278,7 @@ async function render() {
           type: "bar",
           x: known.map((a) => a.name),
           y: known.map((a) => a.balance),
-          marker: { color: "#117968" },
+          marker: { color: "#825fac" },
         },
       ],
       { yaxis: { title: { text: state.currency } } },
@@ -536,7 +536,7 @@ async function render() {
         mode: "lines+markers",
         x: history.map((r) => r.date),
         y: history.map((r) => r.net_reported_balance),
-        line: { color: "#117968" },
+        line: { color: "#228b22" },
       },
     ]);
     plot(

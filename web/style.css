@@ -1,11 +1,11 @@
 :root {
-  --bg: #f5f7fa;
+  --bg: #f3f6ff;
   --panel: #fff;
   --ink: #162536;
-  --muted: #65778a;
-  --line: #e1e7ed;
-  --accent: #117968;
-  --nav: #122c35;
+  --muted: #536580;
+  --line: #dce5f5;
+  --accent: #2563eb;
+  --nav: #e4edfb;
   --blue: #397ec2;
 }
 * {
@@ -26,20 +26,20 @@ aside {
   inset: 0 auto 0 0;
   width: 225px;
   background: var(--nav);
-  color: #cad9df;
+  color: #405777;
   padding: 33px 22px;
   display: flex;
   flex-direction: column;
 }
 .brand {
-  color: white;
+  color: #24466f;
   font-weight: 700;
   font-size: 25px;
   text-decoration: none;
   letter-spacing: -1px;
 }
 .brand span {
-  color: #6dc7b5;
+  color: #4174a8;
 }
 .eyebrow {
   font-size: 10px;
@@ -48,7 +48,7 @@ aside {
   color: var(--muted);
 }
 aside .eyebrow {
-  color: #8eacb7;
+  color: #536b8c;
   margin: 18px 0 34px;
 }
 nav {
@@ -57,7 +57,7 @@ nav {
 }
 nav button {
   background: transparent;
-  color: #bed0d7;
+  color: #405777;
   text-align: left;
   border: 0;
   padding: 12px 14px;
@@ -66,29 +66,29 @@ nav button {
   cursor: pointer;
 }
 nav button.active {
-  background: #294952;
-  color: white;
-  box-shadow: inset 3px 0 #79cbb7;
+  background: #cbdcf5;
+  color: #203f6a;
+  box-shadow: inset 3px 0 #648ac4;
 }
 nav button:hover {
-  background: #23424c;
+  background: #d5e3f7;
 }
 .sidebar-bottom {
   margin-top: auto;
   font-size: 12px;
-  color: #b1c6cd;
+  color: #405777;
   line-height: 1.8;
 }
 .sidebar-bottom p {
   font-size: 11px;
-  color: #8aa8b3;
+  color: #536b8c;
 }
 .dot {
   display: inline-block;
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: #7bceb2;
+  background: #78edc3;
   margin-right: 6px;
 }
 main {
@@ -207,6 +207,22 @@ select {
   border-radius: 10px;
   padding: 23px;
 }
+/* Card accents identify metrics, while signed chart colors convey gains/losses. */
+.card {
+  --card-accent: #2563eb;
+  border-top: 3px solid var(--card-accent);
+  background: #eff5ff;
+}
+.card:nth-child(4n + 2) { --card-accent: #7c3aed; background: #f5f0ff; }
+.card:nth-child(4n + 3) { --card-accent: #ea7b20; background: #fff6ec; }
+.card:nth-child(4n + 4) { --card-accent: #0891b2; background: #ecfaff; }
+.panel { box-shadow: 0 4px 18px rgba(35, 70, 135, 0.05); }
+.panel h2 { color: #234c90; }
+button:focus-visible, select:focus-visible, input:focus-visible, summary:focus-visible {
+  outline: 3px solid #759fff;
+  outline-offset: 3px;
+}
+#sync:hover, .primary:hover { background: #1d4ed8; }
 .card .label {
   font-size: 11px;
   text-transform: uppercase;
@@ -248,7 +264,7 @@ select {
   border: 1px dashed #cbd6df;
   border-radius: 8px;
   line-height: 1.8;
-  background: #fafcfd;
+  background: #f7f9ff;
 }
 .empty strong {
   display: block;
@@ -264,7 +280,7 @@ select {
   font-size: 12px;
 }
 .tabulator .tabulator-header {
-  background: #f2f5f8;
+  background: #eaf1ff;
   border-bottom: 1px solid var(--line);
   color: var(--muted);
 }
@@ -276,7 +292,7 @@ select {
   border-bottom: 1px solid #edf1f5;
 }
 .tabulator-row.tabulator-row-even {
-  background: #fafcfd;
+  background: #f7f9ff;
 }
 .tabulator-row .tabulator-cell {
   border-right: 0;
@@ -289,10 +305,10 @@ select {
   background: #f5f7fa;
 }
 .tabulator-group {
-  background: #eaf2f4 !important;
+  background: #e7efff !important;
 }
 .positive {
-  color: #117968;
+  color: #228b22;
 }
 .negative {
   color: #b64542;
@@ -333,8 +349,8 @@ input[type="range"] {
   font-size: 11px;
   border-radius: 20px;
   padding: 5px 10px;
-  background: #e8f1f4;
-  color: #385c6b;
+  background: #e9eaff;
+  color: #5145a5;
 }
 @media (max-width: 1100px) {
   .cards {
