@@ -3,6 +3,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import platform
 import shutil
 import socket
 import subprocess
@@ -10,14 +11,23 @@ import subprocess
 import uvicorn
 
 
+def is_wsl():
+    return platform.system() == 'Linux' and 'microsoft' in platform.release().lower()
+
+
 def tailscale_hosts():
     executable = shutil.which('tailscale')
-    windows_candidates = [
-        Path(os.environ.get('ProgramFiles', 'C:/Program Files')) / 'Tailscale' / 'tailscale.exe',
-        Path('/mnt/c/Program Files/Tailscale/tailscale.exe'),
-    ]
-    for candidate in windows_candidates:
-        if not executable and candidate.is_file():
+    candidates = []
+    if platform.system() == 'Linux':
+        candidates.extend(Path(directory) / 'tailscale'
+                          for directory in ('/usr/bin', '/usr/local/bin', '/snap/bin'))
+        if is_wsl():
+            candidates.append(Path('/mnt/c/Program Files/Tailscale/tailscale.exe'))
+    elif platform.system() == 'Windows':
+        candidates.append(Path(os.environ.get('ProgramFiles', 'C:/Program Files'))
+                          / 'Tailscale' / 'tailscale.exe')
+    for candidate in candidates:
+        if not executable and candidate.is_file() and os.access(candidate, os.X_OK):
             executable = str(candidate)
     if not executable:
         return []
