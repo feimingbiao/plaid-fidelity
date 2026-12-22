@@ -1,6 +1,6 @@
 import copy
 from datetime import date, timedelta
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 import pytest
 from fastapi.testclient import TestClient
@@ -129,6 +129,7 @@ def test_api_storage_and_security(db, snapshot):
     with patch('portfolio.app.PlaidClient') as plaid:
         plaid.return_value.snapshot.return_value = snapshot
         assert client.post('/api/sync').status_code == 200
+        plaid.return_value.refresh.assert_not_called()
     assert len(storage.snapshots()) == 1
     assert len(client.get('/api/positions?symbol=EXM').json()) == 2
     assert len(client.get('/api/positions?short_only=true').json()) == 2
@@ -146,6 +147,36 @@ def test_api_storage_and_security(db, snapshot):
         plaid.return_value.snapshot.side_effect = PlaidError('PRODUCT_NOT_READY', 'request-test')
         assert client.post('/api/sync').status_code == 502
     assert storage.latest()['id'] == before
+
+
+def test_refresh_saves_only_after_success_and_releases_lock(db, snapshot):
+    client = TestClient(app)
+    storage.save(snapshot)
+    with patch('portfolio.app.PlaidClient') as plaid:
+        plaid.return_value.refresh.side_effect = PlaidError('REFRESH_FAILED', 'refresh-error')
+        assert client.post('/api/refresh').status_code == 502
+        plaid.return_value.snapshot.assert_not_called()
+        assert len(storage.snapshots()) == 1
+    with patch('portfolio.app.PlaidClient') as plaid:
+        plaid.return_value.refresh.return_value = {'request_id': 'refresh-ok'}
+        plaid.return_value.snapshot.return_value = snapshot
+        response = client.post('/api/refresh')
+        assert response.status_code == 200
+        assert plaid.return_value.method_calls == [call.refresh(), call.snapshot()]
+        assert response.json()['request_ids']['refresh'] == 'refresh-ok'
+        assert len(storage.snapshots()) == 2
+    from portfolio.app import sync_lock
+    with sync_lock, patch('portfolio.app.PlaidClient') as plaid:
+        assert client.post('/api/refresh').status_code == 409
+        plaid.assert_not_called()
+    assert client.post('/api/refresh', headers={'Origin': 'https://attacker.example'}).status_code == 403
+
+
+def test_refresh_endpoint():
+    plaid = object.__new__(PlaidClient)
+    with patch.object(plaid, 'post', return_value={'request_id': 'refresh-ok'}) as post:
+        assert plaid.refresh() == {'request_id': 'refresh-ok'}
+        post.assert_called_once_with('/investments/refresh')
 
 
 def test_transaction_range_and_pagination(db):

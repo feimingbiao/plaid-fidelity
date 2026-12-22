@@ -45,7 +45,7 @@ pip install -r requirements.txt
 python run_dashboard.py
 ```
 
-Open **http://127.0.0.1:8000**. Click **Fetch from Plaid** to save a new snapshot. Reloading the page reads SQLite and does not call Plaid. Keep the terminal running. Stop with Ctrl+C. API documentation: http://127.0.0.1:8000/docs.
+Open **http://127.0.0.1:5678**. Click **Fetch from Plaid** to save a new snapshot. Reloading the page reads SQLite and does not call Plaid. Keep the terminal running. Stop with Ctrl+C. API documentation: http://127.0.0.1:5678/docs.
 
 The setup uses the existing `.env` beside the scripts:
 
@@ -69,7 +69,9 @@ py -3 -m venv .venv
 .\.venv\Scripts\python.exe run_dashboard.py
 ```
 
-Use the same browser URL. If running the Python backend in WSL, Windows can normally access it through localhost forwarding. This app intentionally binds to loopback, not the LAN. It is for one trusted local user, not a multi-user hosted service.
+Use the same browser URL locally. `python run_dashboard.py` uses port 5678 and listens on all IPv4 interfaces when active Tailscale is detected; otherwise it binds to `127.0.0.1` for local access only. It automatically allows the machine's hostname and its Tailscale hostname/IPs (including Tailscale installed on Windows when running in WSL). You can add a host with `--allowed-host NAME_OR_IP`. To restrict listening to local access again, use `--host 127.0.0.1`.
+
+For remote access, use the printed Tailscale URL and restrict inbound port 5678 to Tailscale using your firewall. This app has no login; allowed-host checks are not authentication. Do not expose the port to the public internet. Windows-hosted Tailscale with a WSL backend may additionally require Windows-to-WSL port forwarding and a Windows Firewall rule; binding to all interfaces alone does not configure either.
 
 ## Views
 
@@ -109,7 +111,7 @@ Estimated annual returns compound monthly gain divided by opening balance plus h
 
 ## Local storage and history
 
-SQLite is stored in `data/portfolio.sqlite3` (ignored by Git), including raw account/holdings/securities payloads without credentials and transaction batches. All captures are retained; charts choose the final snapshot of each UTC day. Use Fetch from Plaid on the days you want to track. There is no background scheduler or paid `/investments/refresh` call.
+SQLite is stored in `data/portfolio.sqlite3` (ignored by Git), including raw account/holdings/securities payloads without credentials and transaction batches. All captures are retained; charts choose the final snapshot of each UTC day. Use Fetch from Plaid to save Plaid's latest available data. Use **Refresh from Fidelity** to call `/investments/refresh` first, then fetch and save updated balances and holdings. This requires Plaid refresh access and may incur Plaid refresh fees. Neither button updates separately imported historical performance. There is no background scheduler.
 
 For a separate database, set `PORTFOLIO_DB` to an absolute path in `.env` or the environment. Stop the server before copying the database for backup. The database contains private financial data and is not encrypted by this app. Do not commit it.
 

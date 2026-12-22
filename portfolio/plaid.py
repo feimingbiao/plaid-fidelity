@@ -33,6 +33,9 @@ class PlaidClient:
             raise PlaidError(data.get('error_code', 'PLAID_ERROR'), data.get('request_id'))
         return data
 
+    def refresh(self):
+        return self.post('/investments/refresh')
+
     def snapshot(self):
         accounts = self.post('/accounts/get')
         holdings = self.post('/investments/holdings/get')

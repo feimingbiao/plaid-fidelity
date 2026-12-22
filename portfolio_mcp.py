@@ -5,7 +5,7 @@ import httpx
 from mcp.server.fastmcp import FastMCP
 
 mcp = FastMCP('Fidelity Portfolio')
-API_URL = os.environ.get('PORTFOLIO_API_URL', 'http://127.0.0.1:8000').rstrip('/')
+API_URL = os.environ.get('PORTFOLIO_API_URL', 'http://127.0.0.1:5678').rstrip('/')
 if urlsplit(API_URL).hostname not in ('127.0.0.1', 'localhost', '::1'):
     raise ValueError('PORTFOLIO_API_URL must point to the local dashboard')
 

@@ -2,7 +2,7 @@
 import os
 from playwright.sync_api import sync_playwright
 
-url = os.environ.get('PORTFOLIO_TEST_URL', 'http://127.0.0.1:8000').rstrip('/')
+url = os.environ.get('PORTFOLIO_TEST_URL', 'http://127.0.0.1:5678').rstrip('/')
 
 with sync_playwright() as p:
     browser = p.chromium.launch(headless=True)

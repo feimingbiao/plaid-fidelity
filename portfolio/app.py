@@ -1,4 +1,5 @@
 from datetime import date
+import os
 from threading import Lock
 
 from fastapi import FastAPI, HTTPException, Query, Request
@@ -13,7 +14,10 @@ from .config import ROOT
 from .plaid import PlaidClient, PlaidError
 
 app = FastAPI(title='Local Fidelity Portfolio', version='1.0.0')
-app.add_middleware(TrustedHostMiddleware, allowed_hosts=['localhost', '127.0.0.1', '[::1]', 'testserver'])
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=[
+    'localhost', '127.0.0.1', '[::1]', 'testserver',
+    *[host.strip().lower() for host in os.environ.get('PORTFOLIO_ALLOWED_HOSTS', '').split(',') if host.strip()],
+])
 sync_lock = Lock()
 
 
@@ -44,10 +48,23 @@ def health():
 
 @app.post('/api/sync')
 def sync():
+    return save_snapshot()
+
+
+@app.post('/api/refresh')
+def refresh():
+    return save_snapshot(refresh_from_institution=True)
+
+
+def save_snapshot(refresh_from_institution=False):
     if not sync_lock.acquire(blocking=False):
         raise HTTPException(409, 'A sync is already running')
     try:
-        payload = PlaidClient().snapshot()
+        client = PlaidClient()
+        refresh_result = client.refresh() if refresh_from_institution else None
+        payload = client.snapshot()
+        if refresh_result is not None:
+            payload['request_ids']['refresh'] = refresh_result.get('request_id')
         storage.save(payload)
         return analytics.overview(storage.latest())
     finally:

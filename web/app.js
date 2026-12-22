@@ -687,21 +687,27 @@ $("currency").onchange = () => {
   state.currency = $("currency").value;
   render().catch((e) => status(e.message, true));
 };
-$("sync").onclick = async () => {
-  const button = $("sync");
-  button.disabled = true;
-  button.textContent = "Fetching…";
+async function fetchSnapshot(refresh = false) {
+  const button = $(refresh ? "refresh" : "sync");
+  $("sync").disabled = true;
+  $("refresh").disabled = true;
+  button.textContent = refresh ? "Refreshing…" : "Fetching…";
+  status(refresh ? "Refreshing Fidelity data through Plaid. This may take a minute…" : "Fetching data from Plaid…");
   try {
-    await api("/sync", {});
+    await api(refresh ? "/refresh" : "/sync", {});
     await load();
     status("Snapshot saved locally. Review data coverage below.");
   } catch (e) {
     status(e.message, true);
   } finally {
-    button.disabled = false;
-    button.textContent = "Fetch from Plaid";
+    $("sync").disabled = false;
+    $("refresh").disabled = false;
+    $("sync").textContent = "Fetch from Plaid";
+    $("refresh").textContent = "Refresh from Fidelity";
   }
-};
+}
+$("sync").onclick = () => fetchSnapshot();
+$("refresh").onclick = () => fetchSnapshot(true);
 load().catch((e) => status(e.message, true));
 
 
