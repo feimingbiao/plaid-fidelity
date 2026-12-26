@@ -5,7 +5,8 @@ const views = [
   "Options",
   "Short positions",
   "Concentration",
-  "Performance",
+  "Fidelity history",
+  "Daily balances",
   "Risk analysis",
   "Transactions",
   "Diagnostics",
@@ -40,7 +41,7 @@ const sameCurrency = (r) => r.currency === state.currency;
 const note = (s) => `<p class="note">${escapeText(s)}</p>`;
 const empty = (
   title = "No holdings supplied",
-  message = "Fetch from Plaid to load data. An empty holdings response does not mean there are no positions.",
+  message = "Use Sync Plaid to load data. An empty holdings response does not mean there are no positions.",
 ) =>
   `<div class="empty"><strong>${escapeText(title)}</strong>${escapeText(message)}</div>`;
 let tables = [];
@@ -60,7 +61,9 @@ async function api(path, body) {
     throw Error(
       typeof data.detail === "string"
         ? data.detail
-        : JSON.stringify(data.detail),
+        : Array.isArray(data.detail)
+          ? data.detail.map((error) => error.msg).join("; ")
+          : JSON.stringify(data.detail),
     );
   return data;
 }
@@ -120,6 +123,55 @@ function positionColumns() {
 function cards(items) {
   return `<div class="cards">${items.map(([label, value, caption]) => `<div class="card"><div class="label">${escapeText(label)}</div><div class="value">${escapeText(value)}</div><div class="caption">${escapeText(caption)}</div></div>`).join("")}</div>`;
 }
+function capitalGain(row) {
+  if (row.is_option) return null;
+  if (row.unrealized_capital_gain !== undefined) return row.unrealized_capital_gain;
+  // Support a backend started before this field was added.
+  const value = row.market_value, basis = row.cost_basis;
+  if (!Number.isFinite(value) || !Number.isFinite(basis)) return null;
+  if (row.short && (value > 0 || basis > 0)) return null;
+  return value - basis;
+}
+function concentrationSummary(rows) {
+  const securities = new Map();
+  let gross = 0, cash = 0, missing = 0;
+  for (const row of rows) {
+    if (row.market_value === null || !Number.isFinite(row.market_value)) {
+      missing++;
+      continue;
+    }
+    const value = Math.abs(row.market_value);
+    if (!value) continue;
+    const key = row.security_id || "Unknown";
+    const holding = securities.get(key) || {
+      label: row.symbol || row.security || "Unknown security", value: 0,
+    };
+    holding.value += value;
+    securities.set(key, holding);
+    gross += value;
+    if (row.cash_equivalent) cash += value;
+  }
+  const ranked = [...securities.values()].sort((a, b) => b.value - a.value);
+  const top = (n) => gross ? ranked.slice(0, n).reduce((sum, r) => sum + r.value, 0) / gross * 100 : null;
+  const squaredWeights = gross ? ranked.reduce((sum, r) => sum + (r.value / gross) ** 2, 0) : null;
+  return { top1: top(1), top3: top(3), top5: top(5), top10: top(10),
+    leader: ranked[0]?.label, hhi: squaredWeights === null ? null : squaredWeights * 10000,
+    effective: squaredWeights ? 1 / squaredWeights : null,
+    count: ranked.length, cash: gross ? cash / gross * 100 : null, gross, missing };
+}
+
+function concentrationCards(rows) {
+  const s = concentrationSummary(rows);
+  const percent = (value) => value === null ? "N/A" : `${fmt(value)}%`;
+  return cards([
+    ["Top 1 holding", percent(s.top1), s.leader || "No valued holdings"],
+    ["Top 5 concentration", percent(s.top5), `Top 3: ${percent(s.top3)} · Top 10: ${percent(s.top10)}`],
+    ["HHI score", fmt(s.hhi, 0), "Sum of squared weights · scale up to 10,000"],
+    ["Effective holdings", fmt(s.effective, 1), `${s.count} distinct valued securities · 10,000 / HHI`],
+    ["Cash allocation", percent(s.cash), `Gross holdings base: ${money(s.gross)} · reported cash equivalents`],
+  ]) + note("Summary uses security-level gross weights, including cash equivalents, across supplied accounts in the selected currency. Long and short values do not offset. " +
+    (s.missing ? `${s.missing} holdings with missing market values are excluded.` : ""));
+}
 function plot(id, data, layout = {}) {
   if (!data.length || !data.some((t) => t.x?.length || t.values?.length)) {
     $(id).innerHTML = empty(
@@ -168,7 +220,7 @@ async function load() {
   );
   $("asof").textContent = state.overview.captured_at
     ? `Saved ${new Date(state.overview.captured_at).toLocaleString()} · ${state.overview.accounts_count} accounts · ${state.overview.positions_count} positions · data may predate capture`
-    : "No saved snapshot. Fetch from Plaid to begin.";
+    : "No saved snapshot. Use Sync Plaid to begin.";
   $("warnings").innerHTML = state.overview.warnings
     .map((w) => `<div class="warning">${escapeText(w)}</div>`)
     .join("");
@@ -192,6 +244,10 @@ async function render() {
   const rows = state.positions.filter(sameCurrency);
   const total = state.overview.totals.find(sameCurrency) || {};
   if (state.view === "Overview") {
+    const gains = rows.filter((row) => !row.is_option).map(capitalGain);
+    const knownGains = gains.filter((gain) => gain !== null);
+    const capitalGainTotal = knownGains.length ? knownGains.reduce((sum, gain) => sum + gain, 0) : null;
+    const excludedGains = gains.length - knownGains.length;
     root.innerHTML =
       cards([
         [
@@ -205,9 +261,9 @@ async function render() {
           "Signed position values supplied by Plaid",
         ],
         [
-          "Known long unrealized gain",
-          money(total.unrealized_gain_known_long_positions),
-          "Only positions with usable basis; excludes shorts",
+          "Unrealized capital gain/loss",
+          money(capitalGainTotal),
+          `Long and short positions; excludes options · ${excludedGains} positions with unavailable gain`,
         ],
         [
           "Cash-equivalent holdings",
@@ -218,9 +274,10 @@ async function render() {
       note(
         "Daily trading P/L: unavailable. Balance changes include deposits, withdrawals, and other cash flows.",
       ) +
-      '<div class="grid"><div class="panel"><h2>Account balances</h2><div id="accountChart" class="plot"></div></div><div class="panel"><h2>Largest security exposures</h2><p class="note">Absolute market value, not delta-adjusted exposure</p><div id="allocationChart" class="plot"></div></div></div><div class="panel"><h2>Unrealized gains / losses over 10K</h2><p class="note">Aggregated by security across accounts in the selected currency. Securities with any unavailable unrealized gain (including short positions or missing basis) are excluded. This is unrealized gain/loss, not daily P/L.</p><div id="gainLossChart" class="plot"></div></div><div class="panel"><h2>Connected accounts</h2><div id="accountsTable"></div></div>';
+      '<div class="grid"><div class="panel"><h2>Account balances</h2><div id="accountChart" class="plot"></div></div><div class="panel"><h2>Largest security exposures</h2><p class="note">Absolute market value, not delta-adjusted exposure</p><div id="allocationChart" class="plot"></div></div></div><div class="panel"><h2>Unrealized gains / losses over 10K</h2><p class="note">Aggregated by security across accounts in the selected currency. Includes long and short positions; excludes options. Securities with any missing basis or unsupported short-value signs are excluded. This is unrealized gain/loss, not daily P/L.</p><div id="gainLossChart" class="plot"></div></div><div class="panel"><h2>Connected accounts</h2><div id="accountsTable"></div></div>';
     const securityGains = new Map();
     for (const row of rows) {
+      if (row.is_option) continue;
       const key = row.security_id || row.symbol || row.security;
       if (!securityGains.has(key)) {
         securityGains.set(key, {
@@ -231,8 +288,9 @@ async function render() {
         });
       }
       const entry = securityGains.get(key);
-      if (row.unrealized_gain == null) entry.complete = false;
-      else entry.gain += row.unrealized_gain;
+      const gain = capitalGain(row);
+      if (gain === null) entry.complete = false;
+      else entry.gain += gain;
     }
     const gainLoss = [...securityGains.values()]
       .filter((entry) => entry.complete && Math.abs(entry.gain) > 10000)
@@ -467,6 +525,7 @@ async function render() {
     };
   } else if (state.view === "Concentration") {
     root.innerHTML =
+      concentrationCards(rows) +
       note(
         "Weights use absolute reported market values within each currency. Options are valued at their reported premium value, not underlying or delta exposure. Unknown sectors remain Unknown.",
       ) +
@@ -519,13 +578,22 @@ async function render() {
     };
     $("group").onchange = () => draw().catch((e) => status(e.message, true));
     await draw();
-  } else if (state.view === "Performance") {
+  } else if (state.view === "Fidelity history") {
     const data = await api("/performance");
     if (generation !== state.generation) return;
     if (data.historical) {
       renderHistoricalPerformance(root, data.historical);
-      return;
+    } else {
+      root.innerHTML =
+        '<div class="panel"><h2>No Fidelity history imported</h2>' +
+        '<p>To see performance history, open the Performance tab in Fidelity, select All Accounts and the full available history, then export the Balance change details at Monthly frequency as <code>Balance_change_detail.csv</code>.</p>' +
+        '<p>On the machine running this dashboard, run this command from the project directory using the same database configuration as the server:</p>' +
+        '<pre><code>python scripts/import_balance_history.py /path/to/Balance_change_detail.csv</code></pre>' +
+        '<p>Replace the path with your downloaded CSV location, then reopen Fidelity history. Each import replaces the saved historical window, so use the complete export.</p></div>';
     }
+  } else if (state.view === "Daily balances") {
+    const data = await api("/performance");
+    if (generation !== state.generation) return;
     const history = data.history.filter(sameCurrency);
     root.innerHTML =
       note(data.note) +
@@ -618,11 +686,20 @@ async function render() {
     root.innerHTML =
       note(data.note) +
       '<div class="panel"><div class="toolbar"><label>From <input id="startDate" type="date"></label><label>Through <input id="endDate" type="date"></label><button id="syncTransactions">Fetch transactions</button></div><p class="note" id="transactionRange"></p><div id="transactionsTable"></div></div>';
-    const today = new Date(),
-      start = new Date();
-    start.setUTCDate(start.getUTCDate() - 30);
-    $("startDate").value = start.toISOString().slice(0, 10);
-    $("endDate").value = today.toISOString().slice(0, 10);
+    // Older backends lack limits; use local calendar dates until restarted.
+    const localDate = (date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+    const today = new Date(), start = new Date(), earliest = new Date();
+    start.setDate(start.getDate() - 30);
+    earliest.setDate(earliest.getDate() - 730);
+    const maxDate = data.max_date || localDate(today);
+    const minDate = data.min_date || localDate(earliest);
+    for (const id of ["startDate", "endDate"]) {
+      $(id).min = minDate;
+      $(id).max = maxDate;
+      $(id).required = true;
+    }
+    $("startDate").value = data.default_start_date || localDate(start);
+    $("endDate").value = maxDate;
     $("transactionRange").textContent = data.captured_at
       ? `Range ${data.start_date} to ${data.end_date} · fetched ${new Date(data.captured_at).toLocaleString()}`
       : "No transactions fetched yet.";
@@ -647,6 +724,11 @@ async function render() {
       ],
     );
     $("syncTransactions").onclick = async () => {
+      if (!$("startDate").reportValidity() || !$("endDate").reportValidity()) return;
+      if ($("startDate").value > $("endDate").value) {
+        status("Choose a start date on or before the end date.", true);
+        return;
+      }
       const button = $("syncTransactions");
       button.disabled = true;
       try {
@@ -691,7 +773,7 @@ async function fetchSnapshot(refresh = false) {
   const button = $(refresh ? "refresh" : "sync");
   $("sync").disabled = true;
   $("refresh").disabled = true;
-  button.textContent = refresh ? "Refreshing…" : "Fetching…";
+  button.querySelector(".action-label").textContent = refresh ? "Refreshing…" : "Syncing…";
   status(refresh ? "Refreshing Fidelity data through Plaid. This may take a minute…" : "Fetching data from Plaid…");
   try {
     await api(refresh ? "/refresh" : "/sync", {});
@@ -702,8 +784,8 @@ async function fetchSnapshot(refresh = false) {
   } finally {
     $("sync").disabled = false;
     $("refresh").disabled = false;
-    $("sync").textContent = "Fetch from Plaid";
-    $("refresh").textContent = "Refresh from Fidelity";
+    $("sync").querySelector(".action-label").textContent = "Sync Plaid";
+    $("refresh").querySelector(".action-label").textContent = "Refresh from Fidelity";
   }
 }
 $("sync").onclick = () => fetchSnapshot();

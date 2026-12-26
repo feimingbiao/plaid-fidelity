@@ -36,6 +36,12 @@ def positions(snapshot):
         is_option = bool(option) or security.get('subtype') == 'option'
         # Plaid basis for shorts is not assumed to represent signed opening proceeds.
         gain = value - basis if value is not None and basis is not None and not short else None
+        # Fidelity reports both short market value and opening basis as negative.
+        # Other short sign conventions remain unknown rather than guessed.
+        capital_gain = None
+        if not is_option and value is not None and basis is not None:
+            if not short or (value <= 0 and basis <= 0):
+                capital_gain = value - basis
         rows.append({
             'account_id': holding['account_id'], 'account': account.get('name', 'Unknown account'),
             'account_type': account.get('type'), 'account_subtype': account.get('subtype'),
@@ -44,6 +50,7 @@ def positions(snapshot):
             'type': security.get('type') or 'unknown', 'sector': security.get('sector') or 'Unknown',
             'quantity': quantity, 'price': number(holding.get('institution_price')),
             'market_value': value, 'cost_basis': basis, 'unrealized_gain': gain,
+            'unrealized_capital_gain': capital_gain,
             'currency': currency(holding), 'short': short, 'is_option': is_option,
             'cash_equivalent': bool(security.get('is_cash_equivalent')),
             'price_as_of': holding.get('institution_price_datetime') or holding.get('institution_price_as_of'),
@@ -92,6 +99,8 @@ def overview(snapshot):
             'holdings_value': sum_known(r['market_value'] for r in subset),
             'cash_equivalents': sum_known(r['market_value'] for r in subset if r['cash_equivalent']),
             'unrealized_gain_known_long_positions': sum_known(r['unrealized_gain'] for r in subset),
+            'unrealized_capital_gain': sum_known(r['unrealized_capital_gain'] for r in subset),
+            'capital_gain_excluded_positions': sum(not r['is_option'] and r['unrealized_capital_gain'] is None for r in subset),
             'positions_with_unknown_gain': sum(r['unrealized_gain'] is None for r in subset),
         })
     warnings = []

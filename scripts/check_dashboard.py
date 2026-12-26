@@ -12,7 +12,7 @@ with sync_playwright() as p:
     page.on('request', lambda request: external.append(request.url) if not request.url.startswith((url + '/', 'data:', 'blob:')) else None)
     page.goto(url, wait_until='networkidle')
     page.locator('#asof').filter(has_not_text='Loading').wait_for()
-    for view in ['Overview', 'Positions', 'Options', 'Short positions', 'Concentration', 'Performance', 'Risk analysis', 'Transactions', 'Diagnostics']:
+    for view in ['Overview', 'Positions', 'Options', 'Short positions', 'Concentration', 'Fidelity history', 'Daily balances', 'Risk analysis', 'Transactions', 'Diagnostics']:
         page.get_by_role('button', name=view, exact=True).click()
         page.wait_for_load_state('networkidle')
         assert page.locator('h1').inner_text() == view
@@ -23,7 +23,7 @@ with sync_playwright() as p:
         if view == 'Concentration':
             page.locator('#group').select_option('sector')
             page.wait_for_load_state('networkidle')
-        if view == 'Performance' and page.locator('#historyWindow').count():
+        if view == 'Fidelity history' and page.locator('#historyWindow').count():
             page.wait_for_selector('#annualReturnChart .main-svg')
             assert page.locator('.js-plotly-plot').count() == 5
             months = page.evaluate("document.getElementById('growthChart').data[0].x.length")

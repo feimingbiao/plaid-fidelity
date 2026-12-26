@@ -204,3 +204,42 @@ def test_partial_account_coverage_and_holdings_currency(snapshot):
     assert jpy['net_reported_balance'] is None
     assert result['accounts_without_holdings'] == ['EUR']
     assert any('incomplete' in w for w in result['warnings'])
+
+
+def test_transaction_defaults_match_server_calendar(db):
+    from portfolio.app import TransactionRange
+    class FixedDate(date):
+        @classmethod
+        def today(cls):
+            return cls(2026, 12, 25)
+    with patch('portfolio.app.date', FixedDate):
+        data = TestClient(app).get('/api/transactions').json()
+        assert data['max_date'] == '2026-12-25'
+        assert data['default_start_date'] == '2026-11-25'
+        assert data['min_date'] == (FixedDate.today() - timedelta(days=730)).isoformat()
+        TransactionRange(start_date=data['default_start_date'], end_date=data['max_date'])
+        with pytest.raises(ValueError, match='ending today or earlier'):
+            TransactionRange(start_date=data['default_start_date'], end_date='2026-12-26')
+
+
+@pytest.mark.parametrize('value,basis,expected', [(-60, -100, 40), (-140, -100, -40), (-60, 100, None), (60, -100, None), (-60, None, None)])
+def test_capital_gain_short_signs_and_options(snapshot, value, basis, expected):
+    holding = snapshot['holdings'][0]
+    holding.update(quantity=-1, institution_value=value, cost_basis=basis)
+    snapshot['holdings'] = [holding]
+    row = analytics.positions(snapshot)[0]
+    assert row['unrealized_capital_gain'] == expected
+    total = next(t for t in analytics.overview(snapshot)['totals'] if t['currency'] == 'USD')
+    assert total['unrealized_capital_gain'] == expected
+    assert total['capital_gain_excluded_positions'] == (expected is None)
+    security = next(s for s in snapshot['securities'] if s['security_id'] == holding['security_id'])
+    security['subtype'] = 'option'
+    assert analytics.positions(snapshot)[0]['unrealized_capital_gain'] is None
+
+
+def test_capital_gain_long_zero_basis_and_empty(snapshot):
+    snapshot['holdings'] = [snapshot['holdings'][0]]
+    snapshot['holdings'][0]['cost_basis'] = 0
+    assert analytics.positions(snapshot)[0]['unrealized_capital_gain'] == 1000
+    snapshot['holdings'][0]['cost_basis'] = None
+    assert analytics.positions(snapshot)[0]['unrealized_capital_gain'] is None

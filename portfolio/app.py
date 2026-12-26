@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, timedelta
 import os
 from threading import Lock
 
@@ -143,9 +143,13 @@ def sync_transactions(body: TransactionRange):
 
 @app.get('/api/transactions')
 def transactions():
+    today = date.today()
+    limits = {'max_date': today.isoformat(),
+              'min_date': (today - timedelta(days=730)).isoformat(),
+              'default_start_date': (today - timedelta(days=30)).isoformat()}
     batch = storage.latest('transaction_batches')
     if not batch:
-        return {'transactions': [], 'captured_at': None, 'note': 'No transactions fetched yet.'}
+        return {**limits, 'transactions': [], 'captured_at': None, 'note': 'No transactions fetched yet.'}
     securities = {s['security_id']: s for s in batch['securities']}
     names = {a['account_id']: a['name'] for a in accounts()}
     rows = []
@@ -153,7 +157,7 @@ def transactions():
         security = securities.get(t.get('security_id'), {})
         rows.append({**t, 'account': names.get(t['account_id'], t['account_id']),
                      'symbol': security.get('ticker_symbol'), 'security': security.get('name')})
-    return {**{k: batch[k] for k in ('captured_at', 'start_date', 'end_date')},
+    return {**limits, **{k: batch[k] for k in ('captured_at', 'start_date', 'end_date')},
             'transactions': rows, 'note': 'Latest requested date range only. Plaid may still be loading historical transactions; sync again later if incomplete.'}
 
 

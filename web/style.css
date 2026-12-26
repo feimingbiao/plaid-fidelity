@@ -223,6 +223,20 @@ button:focus-visible, select:focus-visible, input:focus-visible, summary:focus-v
   outline-offset: 3px;
 }
 #sync:hover, .primary:hover { background: #1d4ed8; }
+#sync, #refresh {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  font-weight: 600;
+}
+#refresh {
+  background: #438b46;
+  border-color: #438b46;
+  color: white;
+}
+#refresh:hover { background: #347238; border-color: #347238; }
+.action-icon { width: 22px; height: 22px; flex-shrink: 0; }
 .card .label {
   font-size: 11px;
   text-transform: uppercase;
