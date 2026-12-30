@@ -35,8 +35,16 @@ const fmt = (n, d = 2) =>
         minimumFractionDigits: d,
         maximumFractionDigits: d,
       });
-const money = (n) =>
-  n === null || n === undefined ? "N/A" : `${fmt(n)} ${state.currency}`;
+const money = (n, currency = state.currency) => {
+  if (n === null || n === undefined) return "N/A";
+  try {
+    return new Intl.NumberFormat("en-US", {
+      style: "currency", currency, minimumFractionDigits: 2, maximumFractionDigits: 2,
+    }).format(n);
+  } catch {
+    return `${currency} ${fmt(n)}`;
+  }
+};
 const sameCurrency = (r) => r.currency === state.currency;
 const note = (s) => `<p class="note">${escapeText(s)}</p>`;
 const empty = (
@@ -106,6 +114,14 @@ const numeric = (title, field, d = 2) =>
     sorter: "number",
     formatter: (c) => fmt(c.getValue(), d),
   });
+function sumKnownGains(values) {
+  const known = values.filter(Number.isFinite);
+  return known.length ? known.reduce((sum, value) => sum + value, 0) : values.length ? null : 0;
+}
+function updatePositionGainTotal(rows) {
+  const values = rows.map((r) => r.unrealized_gain);
+  $("positionGainTotal").textContent = `Total unrealized gain: ${money(sumKnownGains(values))}`;
+}
 function positionColumns() {
   return [
     col("Account", "account", { headerFilter: "input", minWidth: 190 }),
@@ -116,9 +132,47 @@ function positionColumns() {
     numeric("Market value", "market_value"),
     numeric("Cost basis", "cost_basis"),
     numeric("Unrealized gain¹", "unrealized_gain"),
-    col("Currency", "currency"),
     col("Price as of", "price_as_of"),
   ];
+}
+function drawPositionConcentration(rows) {
+  const accounts = new Map();
+  for (const row of rows) {
+    const key = row.account_id || row.account;
+    if (!accounts.has(key)) accounts.set(key, { name: row.account, securities: new Map() });
+    if (!Number.isFinite(row.market_value) || row.market_value <= 0) continue;
+    const securities = accounts.get(key).securities;
+    const securityKey = row.security_id || row.symbol || row.security;
+    if (!securities.has(securityKey)) {
+      securities.set(securityKey, { label: row.symbol || row.security || "Unknown", value: 0 });
+    }
+    securities.get(securityKey).value += row.market_value;
+  }
+  $("positionCharts").innerHTML = [...accounts.values()].map((account, index) =>
+    `<div class="panel"><h3>${escapeText(account.name)}</h3><div id="positionChart${index}" class="plot"></div></div>`,
+  ).join("") || empty("No account positions", "No long positions are available in this currency.");
+  [...accounts.values()].forEach((account, index) => {
+    const securities = [...account.securities.values()].sort((a, b) => b.value - a.value);
+    plot(`positionChart${index}`, [{
+      type: "pie",
+      labels: securities.map((s) => escapeText(s.label)),
+      values: securities.map((s) => s.value),
+      customdata: securities.map((s) => money(s.value)),
+      texttemplate: "%{label}<br>%{percent}<br>%{customdata}",
+      textposition: "inside",
+      hovertemplate: "%{label}<br>Concentration: %{percent}<br>Current value: %{customdata}<extra></extra>",
+      sort: false,
+      marker: {
+        colors: securities.map((_, index) => `hsl(${(index * 137.508) % 360}, 62%, 48%)`),
+        line: { color: "#ffffff", width: 1 },
+      },
+    }], {
+      height: 420,
+      margin: { t: 15, r: 15, b: 15, l: 15 },
+      showlegend: false,
+      uniformtext: { minsize: 11, mode: "hide" },
+    });
+  });
 }
 function cards(items) {
   return `<div class="cards">${items.map(([label, value, caption]) => `<div class="card"><div class="label">${escapeText(label)}</div><div class="value">${escapeText(value)}</div><div class="caption">${escapeText(caption)}</div></div>`).join("")}</div>`;
@@ -309,7 +363,7 @@ async function render() {
         marker: {
           color: gainLoss.map((entry) => entry.gain > 0 ? "#228b22" : "#c04444"),
         },
-        hovertemplate: `%{customdata}<br>Unrealized gain/loss: %{y:,.2f} ${escapeText(state.currency)}<extra></extra>`,
+        hovertemplate: `%{customdata}<br>Unrealized gain/loss: ${state.currency === "USD" ? "$" : escapeText(state.currency) + " "}%{y:,.2f}<extra></extra>`,
       }], {
         xaxis: { type: "category", categoryorder: "array", categoryarray: gainLoss.map((entry) => entry.label) },
         yaxis: { title: { text: `Unrealized gain / loss (${state.currency})` }, zeroline: true, zerolinecolor: "#65778a", zerolinewidth: 1 },
@@ -370,14 +424,34 @@ async function render() {
           : "Long holdings, including stocks, ETFs, funds and cash equivalents, grouped by account. Options and other derivatives are excluded; short holdings appear under Short positions.",
       ) +
       note(
-        "¹ Unrealized gain = reported value − cost basis for non-short positions with both fields available. N/A is not zero.",
+        "¹ Unrealized gain = reported value − cost basis for non-short positions with both fields available. N/A is not zero. Totals sum available gains in the filtered rows across all pages; unavailable gains are excluded.",
       ) +
-      `<div class="panel"><div class="toolbar"><label>View <select id="positionMode"><option value="account">By account</option><option value="consolidated">Consolidated securities</option></select></label><span class="muted">${selected.length} account positions in this currency</span></div><div id="positionsTable"></div></div>`;
+      `<div class="panel"><div class="toolbar"><label>View <select id="positionMode"><option value="account">By account</option><option value="consolidated">Consolidated securities</option></select></label>${shorts ? "" : '<label><input type="checkbox" id="losingOnly"> Losing positions only</label>'}<span id="positionCount" class="muted"></span></div><div id="positionsTable"></div>${shorts ? "" : '<p><strong id="positionGainTotal" aria-live="polite"></strong></p>'}</div>` +
+      (shorts ? "" : '<h2>Concentration by account</h2><p class="note">All long positions in the selected currency, independent of table filters. Percentages use positive current market values; missing, zero and negative values are excluded. Options and derivatives are excluded. Hover for symbol, percentage and current value.</p><div id="positionCharts" class="grid"></div>');
     const draw = () => {
       tables.forEach((t) => t.destroy());
       tables = [];
+      const filterLosses = (data) => $("losingOnly")?.checked
+        ? data.filter((r) => Number.isFinite(r.unrealized_gain) && r.unrealized_gain < 0)
+        : data;
       if ($("positionMode").value === "account") {
-        table("positionsTable", selected, positionColumns(), "account");
+        const visible = filterLosses(selected);
+        $("positionCount").textContent = `${visible.length} of ${selected.length} account positions in this currency`;
+        const columns = positionColumns();
+        if (!shorts) {
+          columns.find((c) => c.field === "account").bottomCalc = () => "Account subtotal¹";
+          Object.assign(columns.find((c) => c.field === "unrealized_gain"), {
+            bottomCalc: sumKnownGains,
+            bottomCalcFormatter: (cell) => money(cell.getValue()),
+          });
+          updatePositionGainTotal(visible);
+        }
+        const positionsTable = table("positionsTable", visible, columns, "account", {
+          columnCalcs: "group",
+        });
+        if (!shorts && positionsTable) positionsTable.on("dataFiltered", (_filters, filtered) =>
+          updatePositionGainTotal(filtered.map((row) => row.getData())),
+        );
         return;
       }
       const grouped = new Map();
@@ -404,9 +478,12 @@ async function render() {
           },
         );
       });
+      const visible = filterLosses([...grouped.values()]);
+      if (!shorts) updatePositionGainTotal(visible);
+      $("positionCount").textContent = `${visible.length} of ${grouped.size} consolidated securities in this currency`;
       table(
         "positionsTable",
-        [...grouped.values()].map((r) => ({ ...r, accounts: r.accounts.size })),
+        visible.map((r) => ({ ...r, accounts: r.accounts.size })),
         [
           col("Security", "security", { minWidth: 240 }),
           col("Symbol", "symbol"),
@@ -415,12 +492,13 @@ async function render() {
           numeric("Cost basis", "cost_basis"),
           numeric("Unrealized gain¹", "unrealized_gain"),
           numeric("Accounts", "accounts", 0),
-          col("Currency", "currency"),
         ],
       );
     };
     $("positionMode").onchange = draw;
+    if (!shorts) $("losingOnly").onchange = draw;
     draw();
+    if (!shorts) drawPositionConcentration(selected);
   } else if (state.view === "Options") {
     const data = await api("/options");
     if (generation !== state.generation) return;
@@ -447,11 +525,11 @@ async function render() {
           `Position: ${o.short ? "Short" : o.quantity == null ? "Unknown" : "Long"} ${escapeText(o.option_type || "option")}`,
           `Underlying: ${escapeText(o.underlying || "N/A")}`,
           `Expiration: ${escapeText(o.expiration || "N/A")}`,
-          `Strike: ${fmt(o.strike)} ${escapeText(o.currency)}`,
+          `Strike: ${escapeText(money(o.strike, o.currency))}`,
           `Quantity: ${fmt(o.quantity, 0)} contracts`,
-          `Price: ${fmt(o.price)} ${escapeText(o.currency)}`,
-          `Market value: ${fmt(o.market_value)} ${escapeText(o.currency)}`,
-          `Cost basis: ${fmt(o.cost_basis)} ${escapeText(o.currency)}`,
+          `Price: ${escapeText(money(o.price, o.currency))}`,
+          `Market value: ${escapeText(money(o.market_value, o.currency))}`,
+          `Cost basis: ${escapeText(money(o.cost_basis, o.currency))}`,
         ].join("<br>") + "<extra></extra>",
       })),
       {
@@ -886,7 +964,8 @@ function renderHistoricalPerformance(root, history) {
       textfont: { size: annual ? 14 : 11, color: "#162536" },
       textangle: annual ? -60 : "auto",
       cliponaxis: false,
-      hovertemplate: `%{x}<br>${name}: %{y:,.2f}${percent ? "%" : " USD"}<extra></extra>`,
+      customdata: rows.map(r => percent ? `${fmt(r[key])}%` : money(r[key])),
+      hovertemplate: `%{x}<br>${name}: %{customdata}<extra></extra>`,
     }], {
       ...layout, height: annual && percent ? 400 : annual ? 300 : id === "monthlyGainChart" ? 400 : 300,
       showlegend: false,
