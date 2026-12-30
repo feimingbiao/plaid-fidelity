@@ -435,3 +435,5 @@ details summary { cursor: pointer; margin-bottom: 18px; }
   .performance-top, .performance-bottom { grid-template-columns: minmax(0, 1fr); }
   .performance-growth { grid-row: auto; }
 }
+
+.evaluator-link {display:block; padding:12px 14px; margin-top:7px; color:#24466f; font-size:14px; text-decoration:none; border-top:1px solid #cbdcf5;}

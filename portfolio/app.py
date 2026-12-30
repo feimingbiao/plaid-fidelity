@@ -9,6 +9,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from pydantic import BaseModel, Field, model_validator
 
 from . import analytics, storage
+import options as option_evaluator
 from .history import build_history
 from .config import ROOT
 from .plaid import PlaidClient, PlaidError
@@ -93,6 +94,30 @@ def positions(account_id: str | None = None, symbol: str | None = None, short_on
 def options(multiplier: int = Query(100, ge=1, le=10000)):
     return {'assumption': f'Assignment notional assumes {multiplier} units per contract; verify adjusted deliverables. Not a loss estimate or margin requirement.',
             'positions': analytics.option_positions(storage.latest(), multiplier)}
+
+
+@app.get('/api/option-evaluator')
+def evaluate_options(symbol: str = Query(..., min_length=1, max_length=20),
+                     min_strike: float | None = Query(None, gt=0, allow_inf_nan=False),
+                     max_strike: float | None = Query(None, gt=0, allow_inf_nan=False),
+                     contracts: int = Query(10, ge=1, le=10000),
+                     strategy: str = Query('put', pattern='^(put|covered_call)$')):
+    try:
+        return option_evaluator.prepare_option_chain(symbol, min_strike, max_strike, contracts=contracts, strategy=strategy)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except option_evaluator.MarketDataError as exc:
+        raise HTTPException(502, str(exc)) from exc
+
+
+@app.get('/option-evaluator')
+def option_evaluator_page():
+    return FileResponse(ROOT / 'web' / 'option-evaluator.html')
+
+
+@app.get('/option-evaluator/atr')
+def atr_guide():
+    return FileResponse(ROOT / 'web' / 'atr-guide.html')
 
 
 @app.get('/api/concentration')

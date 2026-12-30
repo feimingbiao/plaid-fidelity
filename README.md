@@ -78,6 +78,7 @@ For remote access, use the printed Tailscale URL and restrict inbound port 5678 
 - **Overview:** reported net account balance, supplied holdings value, known unrealized capital gain/loss on long and short non-option positions, cash-equivalent holdings, account balances and largest security exposures.
 - **Positions:** security, quantity, reported price, market value, available basis, price date; filterable tables grouped by account or consolidated by security. Includes long stock, ETF, fund, cash-equivalent and other non-derivative holdings across brokerage, retirement and HSA accounts. Options and other derivatives are excluded; short holdings have their own view. Zero-quantity holdings are omitted.
 - **Options:** expiration calendar, underlying, strike, call/put, signed quantity, market value and illustrative short-assignment notional. Notional assumes 100 units per contract; `/api/options?multiplier=...` can change the assumption. Adjusted deliverables must be verified separately.
+- **Option evaluator:** a separate research page at `/option-evaluator`, linked from the dashboard and served by the same FastAPI process. Search a ticker to automatically populate a strike range and fetch Yahoo Finance quotes and put/call chains through yfinance. Switch between Sell Put and Covered Call modes. Includes company metrics, delta, price bands, modeled returns, and cash requirements.
 - **Short positions:** non-option, non-derivative holdings with negative quantity or short tax lots. No unverified short P/L is invented.
 - **Concentration:** security, sector, or account; gross weights are absolute market values within each currency. Unknown sectors are retained. Fund look-through and option delta exposure are not available.
 - **Fidelity history:** imported Fidelity monthly history with growth, annual and monthly gain/loss, net income, and estimated annual returns. Includes 5-year, 10-year, and full-history monthly windows. Without an import, shows CSV import instructions.
@@ -164,3 +165,25 @@ python scripts/check_dashboard.py
 This only reads cached data and exercises local calculations; it does not fetch from Plaid. To test the MCP protocol against the running API: `python scripts/check_mcp.py`.
 
 References: [Plaid Investments](https://plaid.com/docs/api/products/investments/), [AnythingLLM MCP configuration](https://docs.anythingllm.com/mcp-compatibility/overview), [FastAPI static files](https://fastapi.tiangolo.com/tutorial/static-files/).
+
+## Option evaluator
+
+After updating, install `requirements.txt` and restart `python run_dashboard.py`. Open **http://127.0.0.1:5678/option-evaluator** or follow **Option evaluator** from the dashboard. No second server is needed. `options.py` is now a calculation/data module imported by the existing app; it does not make network requests on import.
+
+ATR distance uses Alpaca SIP adjusted daily bars from the last 90 days, excluding the current US Eastern trading day. Set `ALPACA_API_KEY` and `ALPACA_SECRET_KEY` in `.env`. Missing credentials or failed history requests show an Alpaca warning and N/A; ATR history does not fall back to Yahoo.
+
+The evaluator makes Yahoo Finance requests on symbol search, range updates, or strategy changes for a selected symbol, independently of Plaid. Results also embed the Stockstracker live-quote widget for the selected symbol. That iframe is display-only: calculations and automatic strike bounds still use the Yahoo quote internally, and the widget does not feed prices into the model. The Yahoo price is not displayed. In Sell Put mode, symbol search sets the lower bound to 80% of the fetched price, rounded to cents, and the upper bound to that value plus 5. Covered Call mode starts 30% above the fetched stock price (rounded to cents) and extends 5 higher. Switching modes resets the range and fetches the matching chain. Use Update range to evaluate custom bounds. The contract-count input is removed; position-total columns retain the original fixed 10-contract assumption. It examines out-of-the-money puts or calls in the selected range, expiring in 1–180 calendar days (US Eastern date), with reported volume at least 5 and valid implied volatility. Known nonstandard contract sizes are excluded. It assumes 100 shares per contract; verify deliverables separately. Missing company data displays N/A. Failed expiration requests are identified, and a complete provider failure produces an error instead of an empty successful result.
+
+The original zero-drift lognormal expected-return calculation is retained. Its probability is labeled **above strike**, not winning probability. The third price band is correctly labeled **99.73%**, rather than 99%. Delta uses a Treasury-rate proxy fetched per evaluation, with an explicit 4.2% fallback warning, and an annual dividend yield derived from annual cash dividends divided by the stock quote. Currency abbreviations, missing/nonfinite quotes, unsorted strikes, expiration dates, and stale-last-price labeling are corrected. Returns use simple annualization and exclude fees and early exercise; full assumptions appear on the page.
+
+Browser regression check against a running server (uses synthetic data, not Yahoo or Plaid):
+
+```bash
+python scripts/check_option_evaluator.py http://127.0.0.1:5678
+```
+
+Covered Call mode assumes 100 shares owned per call; the fixed 10-contract totals require 1,000 shares. It does not verify share ownership. It displays upside to strike, premium cushion, breakeven, long-call delta, modeled below-strike probability, capped returns, and expected combined stock-plus-call P/L. Cash collateral is replaced by the current value of covering shares. P/L is measured from the fetched stock value, not historical purchase cost. Manual call ranges can include in-the-money strikes.
+
+Covered-call terminal P/L per share is `min(S_T, strike) - S_0 + premium`; expected P/L uses the same zero-drift lognormal distribution as puts. Maximum gain is `strike - S_0 + premium`, and return denominators use gross stock value `S_0`. Below-strike probability is not profit probability or assurance against early assignment. Return estimates exclude dividends, fees, taxes, and early exercise. The methodology section explains these assumptions and links to the Options Industry Council reference. `/api/option-evaluator?symbol=NVDA&strategy=covered_call` selects calls; `strategy=put` is the backward-compatible default.
+
+Adjusted ATR distance divides ATR distance by the square root of NYSE trading sessions after today through expiration (holidays/weekends excluded; early closes count as one). Zero remaining sessions show N/A. Both ATR column headers link to `/option-evaluator/atr`, with formulas, examples, and qualitative interpretation bands.
