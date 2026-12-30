@@ -190,14 +190,13 @@ def prepare_option_chain(ticker_sym, minprice=None, maxprice=None, caller_ip='lo
     rate, warning = get_current_risk_free_rate()
     warnings = [warning] if warning else []
     atr = None
-    if not is_call:
-        try:
-            atr = calculate_atr(get_atr_history(symbol, today))
-        except MarketDataError as exc:
-            warnings.append(str(exc))
-        else:
-            if atr is None:
-                warnings.append('Alpaca daily price history insufficient or ATR is zero; ATR distance is N/A.')
+    try:
+        atr = calculate_atr(get_atr_history(symbol, today))
+    except MarketDataError as exc:
+        warnings.append(str(exc))
+    else:
+        if atr is None:
+            warnings.append('Alpaca daily price history insufficient or ATR is zero; ATR distance is N/A.')
     # Derive a consistent forward yield from annual cash dividends and the quote.
     dividend_rate = number(info.get('dividendRate'))
     dividend_yield = dividend_rate / price if dividend_rate is not None and dividend_rate >= 0 else None
@@ -221,7 +220,7 @@ def prepare_option_chain(ticker_sym, minprice=None, maxprice=None, caller_ip='lo
         days = (date.fromisoformat(expiry) - today).days
         if not 1 <= days <= 180:
             continue
-        trading_days = trading_days_remaining(today, date.fromisoformat(expiry)) if not is_call else None
+        trading_days = trading_days_remaining(today, date.fromisoformat(expiry))
         attempted += 1
         try:
             chain = company.option_chain(expiry)
@@ -248,7 +247,10 @@ def prepare_option_chain(ticker_sym, minprice=None, maxprice=None, caller_ip='lo
             return_model = get_covered_call_return if is_call else get_expected_return
             expected, probability = return_model(premium, price, strike, iv, days)
             annual = premium / capital * 365 / days * 100
-            values = dict(strike=strike, last=last, bid=bid, ask=ask,
+            distance = (strike-price) if is_call else (price-strike)
+            values = dict(atr_distance=distance/atr if atr else None,
+                adjusted_atr_distance=distance/(atr*sqrt(trading_days)) if atr and trading_days else None,
+                strike=strike, last=last, bid=bid, ask=ask,
                 premium=premium, premium_source='Midpoint' if use_mid else 'Last trade',
                 iv=iv*100, delta=calculate_delta(price, strike, days/365, rate, iv,
                                                'call' if is_call else 'put', dividend_yield or 0),
@@ -266,8 +268,6 @@ def prepare_option_chain(ticker_sym, minprice=None, maxprice=None, caller_ip='lo
                               stock_value=price*contracts*100, shares_required=contracts*100)
             else:
                 values.update(buffer=(price-strike)/price*100,
-                              atr_distance=(price-strike)/atr if atr else None,
-                              adjusted_atr_distance=(price-strike)/(atr*sqrt(trading_days)) if atr and trading_days else None,
                               collateral=strike*contracts*100)
             rows.append(values)
         if rows:

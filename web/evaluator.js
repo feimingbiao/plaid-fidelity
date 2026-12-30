@@ -5,7 +5,7 @@ const fmt = (n, digits=2) => n == null ? 'N/A' : Number(n).toLocaleString(undefi
 const compact = n => n == null ? 'N/A' : new Intl.NumberFormat(undefined,{notation:'compact',maximumFractionDigits:2}).format(n);
 let data;
 let strategy = 'put';
-function atrIndicator(value, adjusted) {
+function atrIndicator(value, adjusted, isCall=false) {
  if (!Number.isFinite(value)) return '';
  const limits=adjusted ? [.25,.5,.75,1,1.5] : [1,2,3,4,5];
  const labels=adjusted ? ['Very narrow','Narrow','Moderate','Relatively wide','Wide','Very wide'] : ['Very narrow','Narrow','Moderate','Wide','Very wide','Exceptional'];
@@ -13,7 +13,8 @@ function atrIndicator(value, adjusted) {
  const band=index < 0 ? 5 : index;
  const label=value <= 0 ? 'None' : labels[band];
  const color=['red','orange','yellow','green','green','green'][band];
- return `<span class="dot ${color}" role="img" aria-label="${label} buffer" title="${label} buffer"></span>`;
+ const description=isCall ? (value <= 0 ? "At or in the money: no upside room to strike" : `${label} distance to strike`) : `${label} buffer`;
+ return `<span class="dot ${color}" role="img" aria-label="${description}" title="${description}"></span>`;
 }
 function renderChains(){
  const isCall=data.strategy === 'covered_call';
@@ -21,7 +22,7 @@ function renderChains(){
  const groups=data.option_chain.map(g => ({...g,strikes:g.strikes.filter(r => !filtered || r.highlight)})).filter(g => g.strikes.length);
  const columns=[
   ['Strike','strike'],
-  ...(isCall ? [['Upside to strike %','upside_to_strike'],['Premium cushion %','premium_cushion'],['Breakeven','break_even']] : [['Buffer %','buffer'],['ATR distance','atr_distance'],['Adjusted ATR distance','adjusted_atr_distance']]),
+  ...(isCall ? [['Upside to strike %','upside_to_strike'],['ATR distance','atr_distance'],['Adjusted ATR distance','adjusted_atr_distance'],['Premium cushion %','premium_cushion'],['Breakeven','break_even']] : [['Buffer %','buffer'],['ATR distance','atr_distance'],['Adjusted ATR distance','adjusted_atr_distance']]),
   ['Premium / share','premium'], ['Last','last'], ['Bid','bid'], ['Ask','ask'], ['IV %','iv'],
   [isCall ? 'Call delta' : 'Put delta','delta'],
   [isCall ? 'Below strike %' : 'Above strike %','probability'],
@@ -41,7 +42,7 @@ function renderChains(){
   }
   if (key === 'atr_distance' || key === 'adjusted_atr_distance') {
    const value=row[key];
-   return `<td class="${value<0 ? 'negative' : ''}">${atrIndicator(value,key === 'adjusted_atr_distance')}${Number.isFinite(value) ? fmt(value) : 'N/A'}</td>`;
+   return `<td class="${value<0 ? 'negative' : ''}">${atrIndicator(value,key === 'adjusted_atr_distance',isCall)}${Number.isFinite(value) ? fmt(value) : 'N/A'}</td>`;
   }
   const suffix=key === 'premium' ? `<small>${esc(row.premium_source)}</small>` : key === 'strike' && row.highlight ? '<small class="match-marker">● Criteria met</small>' : '';
   return `<td class="${row[key]<0 ? 'negative' : ''}">${fmt(row[key])}${suffix}</td>`;

@@ -89,6 +89,13 @@ with sync_playwright() as p:
     assert page.locator('#min-strike').input_value() == '146.25'
     assert page.locator('#max-strike').input_value() == '151.25'
     assert page.locator('#call-tab').get_attribute('aria-pressed') == 'true'
+    assert page.locator('thead th').all_text_contents()[1:4] == ['Upside to strike %', 'ATR distance', 'Adjusted ATR distance']
+    call_cells = page.locator('tbody tr').first.locator('td')
+    assert call_cells.nth(2).inner_text() == '9.38'
+    assert call_cells.nth(3).inner_text() == '3.54'
+    assert call_cells.nth(2).locator('.dot.green').get_attribute('title') == 'Exceptional distance to strike'
+    assert call_cells.nth(3).locator('.dot.green').get_attribute('title') == 'Very wide distance to strike'
+    assert page.get_by_role('link', name='ATR distance: explanation (opens in new tab)', exact=True).count() == 1
     assert page.get_by_role("columnheader", name='Put delta', exact=True).count() == 0
     assert page.get_by_role("columnheader", name='Cash required', exact=True).count() == 0
     assert page.get_by_role("columnheader", name='Below strike %', exact=True).count() == 1

@@ -151,6 +151,12 @@ def test_covered_call_chain_defaults_and_custom_itm():
         row=rows[1]
         assert row['premium'] == 2.1  # Call quotes, not the put quotes.
         assert row['upside_to_strike'] == 5
+        assert manual['atr'] == 4
+        assert manual['option_chain'][0]['trading_days_remaining'] == 7
+        assert row['atr_distance'] == 1.25
+        assert row['adjusted_atr_distance'] == pytest.approx(1.25 / 7**.5)
+        assert rows[0]['atr_distance'] == 0
+        assert rows[0]['adjusted_atr_distance'] == 0
         assert row['premium_cushion'] == pytest.approx(2.1)
         assert row['break_even'] == 97.9
         assert row['max_gain'] == pytest.approx(7.1)
@@ -167,6 +173,8 @@ def test_covered_call_chain_defaults_and_custom_itm():
         itm=custom['option_chain'][0]['strikes'][0]
         assert itm['strike'] == 95
         assert itm['upside_to_strike'] == -5
+        assert itm['atr_distance'] == -1.25
+        assert itm['adjusted_atr_distance'] == pytest.approx(-1.25 / 7**.5)
         assert itm['max_gain'] < 0 and itm['break_even'] is None
         client=TestClient(app)
         response=client.get('/api/option-evaluator?symbol=EXM&strategy=covered_call')
@@ -264,3 +272,15 @@ def test_atr_guide_page():
     assert response.status_code == 200
     assert 'id="atr-distance"' in response.text
     assert 'id="adjusted-distance"' in response.text
+
+
+@pytest.mark.parametrize('atr, expiry, today', [(None, '2027-01-08', date(2026,12,29)), (4, '2027-01-02', date(2027,1,1))])
+def test_call_adjusted_atr_unavailable(atr, expiry, today, mock_atr_history):
+    company = fixture_company()
+    company.options = (expiry,)
+    with patch.object(options.yf, 'Ticker', return_value=company), patch.object(options, 'get_current_risk_free_rate', return_value=(.04,None)), patch.object(options, 'calculate_atr', return_value=atr):
+        result = options.prepare_option_chain('EXM', 100, 105, strategy='covered_call', today=today)
+    row = result['option_chain'][0]['strikes'][1]
+    assert row['adjusted_atr_distance'] is None
+    assert row['atr_distance'] == (1.25 if atr else None)
+    mock_atr_history.assert_called_once_with('EXM', today)
