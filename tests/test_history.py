@@ -44,8 +44,7 @@ def test_parse_and_cash_flow_calculations(tmp_path, rows):
     assert not result['warnings']
 
 
-def test_reimport_atomic_and_api(tmp_path, monkeypatch, rows):
-    monkeypatch.setenv('PORTFOLIO_DB', str(tmp_path / 'test.sqlite3'))
+def test_reimport_atomic_and_api(tmp_path, oracle_storage, rows):
     path = export(tmp_path, rows)
     import_export(path)
     import_export(path)

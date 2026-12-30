@@ -1,6 +1,6 @@
 # Local Fidelity portfolio dashboard
 
-This project is a local personal-finance dashboard for retrieving and reviewing Fidelity portfolio data. It can report connected accounts, balances, investment holdings, options, short positions, concentration, transactions and historical portfolio snapshots. The dashboard stores snapshots in SQLite and uses a FastAPI backend plus HTML/JavaScript frontend to display them. A separate stdio MCP server lets tools such as AnythingLLM read the same local portfolio data.
+This project is a local personal-finance dashboard for retrieving and reviewing Fidelity portfolio data. It can report connected accounts, balances, investment holdings, options, short positions, concentration, transactions and historical portfolio snapshots. The dashboard stores snapshots in Oracle and uses a FastAPI backend plus HTML/JavaScript frontend to display them. A separate stdio MCP server lets tools such as AnythingLLM read the same local portfolio data.
 
 The project uses Plaid as a secure data-access intermediary for Fidelity. Plaid Link lets you authorize the specific Fidelity accounts and data that the app should read, and Plaid provides an access token for subsequent API requests. There is no publicly documented Fidelity consumer API that lets this project log in with or scrape account credentials. Directly calling a Fidelity website or mobile app API is not supported by a stable integration interface and can expose credentials or violate Fidelity's terms. Instead, this app obtains read-only portfolio data through Plaid's Investments API and does not place trades or change account settings.
 
@@ -45,7 +45,7 @@ pip install -r requirements.txt
 python run_dashboard.py
 ```
 
-Open **http://127.0.0.1:5678**. Click **Fetch from Plaid** to save a new snapshot. Reloading the page reads SQLite and does not call Plaid. Keep the terminal running. Stop with Ctrl+C. API documentation: http://127.0.0.1:5678/docs.
+Open **http://127.0.0.1:5678**. Click **Fetch from Plaid** to save a new snapshot. Reloading the page reads Oracle and does not call Plaid. Keep the terminal running. Stop with Ctrl+C. API documentation: http://127.0.0.1:5678/docs.
 
 The setup uses the existing `.env` beside the scripts:
 
@@ -84,7 +84,7 @@ For remote access, use the printed Tailscale URL and restrict inbound port 5678 
 - **Fidelity history:** imported Fidelity monthly history with growth, annual and monthly gain/loss, net income, and estimated annual returns. Includes 5-year, 10-year, and full-history monthly windows. Without an import, shows CSV import instructions.
 - **Daily balances:** observed daily snapshot balances and drawdowns, available independently of imported Fidelity history.
 - **Risk analysis:** user-selected linear price shocks, with a separate UVIX/UVXY product-price shock. Cash equivalents stay flat. Options, unknown derivatives and ambiguous short signs are excluded and counted. This is a scenario calculation, not an options-pricing, margin, Monte Carlo or volatility-path model.
-- **Transactions:** explicitly fetch a selected range (last 730 days maximum), with pagination. Displays the most recently fetched range; all fetched batches are retained in SQLite. Initial history can be incomplete while Plaid loads it. No tax-lot matching or realized-gain inference.
+- **Transactions:** explicitly fetch a selected range (last 730 days maximum), with pagination. Displays the most recently fetched range; all fetched batches are retained in Oracle. Initial history can be incomplete while Plaid loads it. No tax-lot matching or realized-gain inference.
 - **Diagnostics:** data coverage and Plaid request IDs for support. No credentials.
 
 ## Financial interpretation
@@ -105,7 +105,7 @@ Import the downloaded file:
 python scripts/import_balance_history.py "<path>/Balance_change_detail.csv"
 ```
 
-Open **Fidelity history** after importing (restart an already-running backend after installing this code). No Plaid fetch is needed. The importer reads Fidelity's **All Accounts** monthly Balance change export, handles its metadata, totals, signed currency amounts and partial-month dates, and saves the validated window in the configured SQLite database. Re-running replaces the imported window atomically, so overlapping months are not duplicated. Use a complete export each time; gaps, duplicate months and malformed amounts are rejected. Existing Plaid snapshots remain available separately in the API.
+Open **Fidelity history** after importing (restart an already-running backend after installing this code). No Plaid fetch is needed. The importer reads Fidelity's **All Accounts** monthly Balance change export, handles its metadata, totals, signed currency amounts and partial-month dates, and saves the validated window in the configured Oracle database. Re-running replaces the imported window atomically, so overlapping months are not duplicated. Use a complete export each time; gaps, duplicate months and malformed amounts are rejected. Existing Plaid snapshots remain available separately in the API.
 
 Gain/loss equals ending balance minus beginning balance minus net deposits, where withdrawals retain their negative sign. The growth chart shows ending balance, cumulative gain, initial capital plus cumulative net deposits, and cumulative dividends plus signed interest. Interest charges are included as exported; the file does not identify short borrowing fees separately. Source reconciliation differences are shown in the expandable monthly-data section.
 
@@ -113,9 +113,35 @@ Estimated annual returns compound monthly gain divided by opening balance plus h
 
 ## Local storage and history
 
-SQLite is stored in `data/portfolio.sqlite3` (ignored by Git), including raw account/holdings/securities payloads without credentials and transaction batches. All captures are retained; charts choose the final snapshot of each UTC day. Use Fetch from Plaid to save Plaid's latest available data. Use **Refresh from Fidelity** to call `/investments/refresh` first, then fetch and save updated balances and holdings. This requires Plaid refresh access and may incur Plaid refresh fees. Neither button updates separately imported historical performance. There is no background scheduler.
+Oracle stores raw account/holdings/securities payloads without credentials, transaction batches, and imported monthly history in `PF_SNAPSHOTS`, `PF_TRANSACTION_BATCHES`, and `PF_HISTORICAL_WINDOW`. All captures are retained; charts choose the final snapshot of each UTC day. Use Fetch from Plaid to save Plaid's latest available data. Use **Refresh from Fidelity** to call `/investments/refresh` first, then fetch and save updated balances and holdings. This requires Plaid refresh access and may incur Plaid refresh fees. Neither button updates separately imported historical performance. There is no background scheduler.
 
-For a separate database, set `PORTFOLIO_DB` to an absolute path in `.env` or the environment. Stop the server before copying the database for backup. The database contains private financial data and is not encrypted by this app. Do not commit it.
+Configure `ORACLE_USER`, `ORACLE_PASSWORD`, and `ORACLE_SERVICE` in `.env`. `ORACLE_SERVICE` accepts `host:1521/service_name` or a wallet TNS alias (`ORACLE_DSN` is also accepted). Oracle 12c or later is required. The app creates its three tables on first use; the database user needs CREATE TABLE privileges and tablespace quota. JSON payloads use CLOBs. `ORACLE_TABLE_PREFIX` defaults to `PF_` and can isolate this app from other tables.
+
+For a wallet connection, set `ORACLE_WALLET_PATH` and, if needed, `ORACLE_WALLET_PASSWORD`. Platform-specific `ORACLE_WALLET_PATH_WINDOWS` / `ORACLE_WALLET_PATH_LINUX` override the generic path. Thin mode is the default. To use an installed Oracle Instant Client, set `ORACLE_USE_THICK_CLIENT=true` and optionally `ORACLE_CLIENT_LIB_DIR`. Restart the application after changing Oracle settings. See the [python-oracledb connection documentation](https://python-oracledb.readthedocs.io/en/stable/user_guide/connection_handling.html).
+
+`PORTFOLIO_DB` is no longer used. Existing `data/portfolio.sqlite3` files are left untouched and are not automatically migrated. Fetch a new snapshot and reimport the Fidelity CSV to populate Oracle, or use the migration script below to retain existing snapshots and imported history. Back up Oracle using your database backup tooling; the database contains private financial data.
+
+### Migrate existing SQLite data to Oracle
+
+Stop the dashboard and all refresh/import jobs for the entire migration. Configure the Oracle credentials in `.env` as above, then run from the project directory:
+
+```bash
+python scripts/migrate_sqlite_to_oracle.py --dry-run
+python scripts/migrate_sqlite_to_oracle.py
+```
+
+The default source is `data/portfolio.sqlite3`. To use another source:
+
+```bash
+python scripts/migrate_sqlite_to_oracle.py /path/to/portfolio.sqlite3 --dry-run
+python scripts/migrate_sqlite_to_oracle.py /path/to/portfolio.sqlite3
+```
+
+The dry run validates only the SQLite source and reports row counts; it does not connect to Oracle. The script reads SQLite in read-only mode and copies snapshots, transaction batches, and imported historical data, preserving IDs, timestamps, and the exact JSON text. Older databases without `historical_window` are supported. All source and destination rows are loaded into memory for verification.
+
+Use an empty Oracle destination (or a new `ORACLE_TABLE_PREFIX`). The script refuses to overwrite different existing data. An exact match is accepted on reruns without duplicating records. It verifies every copied row before committing the inserts together. Oracle schema creation and identity changes are DDL and commit separately; the Oracle user must own the tables or have the necessary CREATE/ALTER privileges and tablespace quota.
+
+The final identity reset ensures future dashboard saves generate IDs beyond the imported maximum, using Oracle's [`START WITH LIMIT VALUE`](https://docs.oracle.com/en/database/oracle/oracle-database/19/sqlrf/ALTER-TABLE.html). If the process is interrupted or reports a failed identity reset, keep the dashboard stopped and rerun the same command to finish. Restart the dashboard only after the script reports success. The source file is not deleted or modified.
 
 Plotly 3.0.1 and Tabulator 6.3.1 are vendored under `web/vendor`, including licenses. No CDN requests are made when viewing the dashboard. To redownload those pinned libraries: `python scripts/fetch_web_assets.py`.
 
@@ -153,7 +179,7 @@ pip install -r requirements-dev.txt
 python -m pytest -q
 ```
 
-Tests use temporary databases and synthetic fixtures, not your credentials. They cover missing data, shorts, cost basis, currency separation, concentration, options, scenarios, history, API failure preservation, local-origin protection and transaction pagination.
+Tests use an offline Oracle cursor adapter and synthetic fixtures, not your credentials or a live Oracle database. They cover missing data, shorts, cost basis, currency separation, concentration, options, scenarios, history, API failure preservation, local-origin protection and transaction pagination.
 
 To run the browser smoke test against a running server:
 

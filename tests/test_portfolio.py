@@ -38,8 +38,7 @@ def snapshot():
 
 
 @pytest.fixture
-def db(tmp_path, monkeypatch):
-    monkeypatch.setenv('PORTFOLIO_DB', str(tmp_path / 'test.sqlite3'))
+def db(tmp_path, oracle_storage):
     return tmp_path
 
 

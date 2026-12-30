@@ -1,56 +1,64 @@
 import json
-import sqlite3
-from contextlib import contextmanager
 from datetime import datetime, timezone
-from .config import database_path
+
+import db
 
 
-@contextmanager
-def connection():
-    path = database_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    db = sqlite3.connect(path, timeout=30)
-    try:
-        db.execute('PRAGMA journal_mode=WAL')
-        db.executescript('''
-        CREATE TABLE IF NOT EXISTS historical_window (
-          id INTEGER PRIMARY KEY CHECK (id = 1), payload TEXT NOT NULL);
-        CREATE TABLE IF NOT EXISTS snapshots (
-          id INTEGER PRIMARY KEY, captured_at TEXT NOT NULL, payload TEXT NOT NULL);
-        CREATE TABLE IF NOT EXISTS transaction_batches (
-          id INTEGER PRIMARY KEY, captured_at TEXT NOT NULL, payload TEXT NOT NULL);
-        ''')
-        yield db
-        db.commit()
-    finally:
-        db.close()
+def _decode(value):
+    # Read CLOBs while the owning connection is still open.
+    return json.loads(value.read() if hasattr(value, 'read') else value)
+
+
+def _row(row):
+    return {**_decode(row[2]), 'id': int(row[0]), 'captured_at': row[1]}
+
+
+def _validate_kind(kind):
+    if kind not in ('snapshots', 'transaction_batches'):
+        raise ValueError('Invalid storage kind')
 
 
 def save(payload, kind='snapshots'):
-    if kind not in ('snapshots', 'transaction_batches'):
-        raise ValueError('Invalid storage kind')
+    _validate_kind(kind)
+    encoded = json.dumps(payload, allow_nan=False)
     captured = datetime.now(timezone.utc).isoformat()
-    with connection() as db:
-        cursor = db.execute(f'INSERT INTO {kind} (captured_at,payload) VALUES (?,?)',
-                            (captured, json.dumps(payload, allow_nan=False)))
-        return cursor.lastrowid
+    with db.oracle_cursor() as cur:
+        identifier = cur.var(int)
+        cur.setinputsizes(payload=db.oracledb.DB_TYPE_CLOB)
+        cur.execute(f'INSERT INTO {db.table_name(kind)} (captured_at,payload) '
+                    'VALUES (:captured, :payload) RETURNING id INTO :identifier',
+                    captured=captured, payload=encoded, identifier=identifier)
+        return int(identifier.getvalue()[0])
 
 
 def snapshots():
-    with connection() as db:
-        rows = db.execute('SELECT id,captured_at,payload FROM snapshots ORDER BY id').fetchall()
-    return [{**json.loads(r[2]), 'id': r[0], 'captured_at': r[1]} for r in rows]
+    with db.oracle_cursor() as cur:
+        cur.execute(f'SELECT id,captured_at,payload FROM {db.table_name("snapshots")} ORDER BY id')
+        return [_row(row) for row in cur.fetchall()]
 
 
 def latest(kind='snapshots'):
-    if kind not in ('snapshots', 'transaction_batches'):
-        raise ValueError('Invalid storage kind')
-    with connection() as db:
-        row = db.execute(f'SELECT id,captured_at,payload FROM {kind} ORDER BY id DESC LIMIT 1').fetchone()
-    return {**json.loads(row[2]), 'id': row[0], 'captured_at': row[1]} if row else None
+    _validate_kind(kind)
+    with db.oracle_cursor() as cur:
+        cur.execute(f'SELECT id,captured_at,payload FROM {db.table_name(kind)} '
+                    'ORDER BY id DESC FETCH FIRST 1 ROW ONLY')
+        row = cur.fetchone()
+        return _row(row) if row else None
 
 
 def historical_window():
-    with connection() as db:
-        row = db.execute('SELECT payload FROM historical_window WHERE id = 1').fetchone()
-    return json.loads(row[0]) if row else None
+    with db.oracle_cursor() as cur:
+        cur.execute(f'SELECT payload FROM {db.table_name("historical_window")} WHERE id = 1')
+        row = cur.fetchone()
+        return _decode(row[0]) if row else None
+
+
+def save_historical_window(payload):
+    encoded = json.dumps(payload, allow_nan=False)
+    with db.oracle_cursor() as cur:
+        cur.setinputsizes(payload=db.oracledb.DB_TYPE_CLOB)
+        cur.execute(f'MERGE INTO {db.table_name("historical_window")} t '
+                    'USING (SELECT 1 AS id FROM dual) s ON (t.id = s.id) '
+                    'WHEN MATCHED THEN UPDATE SET t.payload = :payload '
+                    'WHEN NOT MATCHED THEN INSERT (id, payload) VALUES (1, :payload)',
+                    payload=encoded)

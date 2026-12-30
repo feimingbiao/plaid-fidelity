@@ -1,7 +1,6 @@
 """Import Fidelity monthly balance exports and build cash-flow-aware history."""
 import calendar
 import csv
-import json
 import re
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
@@ -74,9 +73,7 @@ def parse_export(path):
 
 def import_export(path):
     rows = parse_export(path)  # Validate everything before replacing the historical window.
-    with storage.connection() as db:
-        db.execute('INSERT OR REPLACE INTO historical_window (id, payload) VALUES (1, ?)',
-                   (json.dumps({'source': Path(path).name, 'rows': rows}, allow_nan=False),))
+    storage.save_historical_window({'source': Path(path).name, 'rows': rows})
     return build_history({'source': Path(path).name, 'rows': rows})
 
 
