@@ -8,7 +8,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from pydantic import BaseModel, Field, model_validator
 
-from . import analytics, storage
+from . import analytics, storage, closed_positions
 import options as option_evaluator
 from .history import build_history
 from .config import ROOT
@@ -118,6 +118,43 @@ def option_evaluator_page():
 @app.get('/option-evaluator/atr')
 def atr_guide():
     return FileResponse(ROOT / 'web' / 'atr-guide.html')
+
+
+@app.get('/closed-positions')
+def closed_positions_page():
+    return FileResponse(ROOT / 'web' / 'index.html')
+
+
+@app.get('/api/closed-positions')
+def closed_positions_data(year: int | None = Query(None, ge=1900, le=2100),
+                          account: str | None = Query(None, max_length=206),
+                          security: str | None = Query(None, max_length=500),
+                          page: int = Query(1, ge=1), page_size: int = Query(100, ge=1, le=500)):
+    try:
+        return closed_positions.query(year, account, security, page, page_size)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+class ClosedAccountLink(BaseModel):
+    plaid_account_id: str | None = Field(None, max_length=200)
+
+
+@app.get('/api/closed-positions/accounts')
+def closed_account_links():
+    try:
+        return closed_positions.account_links()
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@app.post('/api/closed-positions/accounts/{account_key}')
+def link_closed_account(account_key: str, body: ClosedAccountLink):
+    try:
+        closed_positions.set_account_link(account_key, body.plaid_account_id)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    return {'saved': True}
 
 
 @app.get('/api/concentration')

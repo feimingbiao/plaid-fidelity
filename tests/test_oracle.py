@@ -59,8 +59,9 @@ def test_pool_initialization_and_reuse(monkeypatch, cfg):
     driver.create_pool.assert_called_once_with(user='portfolio', password='password',
         dsn='localhost:1521/service', min=1, max=4, increment=1)
     ddl = [args.args[0] for args in cur.execute.call_args_list if args.args[0].startswith('CREATE TABLE')]
-    assert len(ddl) == 3
-    assert all('payload CLOB NOT NULL' in sql for sql in ddl)
+    assert len(ddl) == 6
+    assert all('payload CLOB NOT NULL' in sql for sql in ddl[:3])
+    assert any('CLOSED_LOTS' in sql and 'short_gain NUMBER' in sql for sql in ddl)
     db.close_pool()
     pool.close.assert_called_once()
     assert db._POOL is None
@@ -119,3 +120,37 @@ def test_clob_decoding():
     lob.read.return_value = '{"rows": []}'
     assert storage._decode(lob) == {'rows': []}
     lob.read.assert_called_once()
+
+
+def test_legacy_closed_schema_accepts_natural_keys_and_no_file_hash():
+    conn = MagicMock()
+    cur = conn.cursor.return_value.__enter__.return_value
+
+    def result():
+        sql, params = cur.execute.call_args.args
+        if 'CHAR_LENGTH' in sql:
+            return (64,)
+        if 'NULLABLE' in sql:
+            return ('N',)
+        return (1,)  # Existing tables and account-link column.
+
+    cur.fetchone.side_effect = result
+    db._init_schema(conn, 'PF_')
+    alterations = [call.args[0] for call in cur.execute.call_args_list if call.args[0].startswith('ALTER TABLE')]
+    assert alterations == [
+        'ALTER TABLE PF_ACCOUNTS MODIFY (account_key VARCHAR2(200 CHAR))',
+        'ALTER TABLE PF_CLOSED_IMPORTS MODIFY (account_key VARCHAR2(200 CHAR))',
+        'ALTER TABLE PF_CLOSED_IMPORTS MODIFY (file_hash NULL)',
+    ]
+
+
+def test_explicit_lots_rebuild_uses_new_schema(monkeypatch, cfg):
+    monkeypatch.setattr(db, 'table_name', lambda kind: 'PF_CLOSED_LOTS')
+    cur = MagicMock()
+    cur.fetchone.return_value = (1,)
+    db.recreate_closed_lots(cur)
+    statements = [call.args[0] for call in cur.execute.call_args_list]
+    assert statements[1] == 'DROP TABLE PF_CLOSED_LOTS'
+    assert statements[2].startswith('CREATE TABLE PF_CLOSED_LOTS')
+    assert "security_type IN ('stock', 'option')" in statements[2]
+    assert 'option_symbol VARCHAR2(100 CHAR)' in statements[2]

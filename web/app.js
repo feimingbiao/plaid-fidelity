@@ -2,6 +2,7 @@
 const views = [
   "Overview",
   "Positions",
+  "Closed positions",
   "Options",
   "Short positions",
   "Concentration",
@@ -12,7 +13,7 @@ const views = [
   "Diagnostics",
 ];
 const state = {
-  view: "Overview",
+  view: location.pathname === "/closed-positions" ? "Closed positions" : "Overview",
   currency: "USD",
   overview: null,
   positions: [],
@@ -296,8 +297,19 @@ async function render() {
   const root = $("content");
   root.innerHTML = "";
   const rows = state.positions.filter(sameCurrency);
-  const total = state.overview.totals.find(sameCurrency) || {};
-  if (state.view === "Overview") {
+  const total = (state.overview?.totals || []).find(sameCurrency) || {};
+  const closed = state.view === "Closed positions";
+  $("currency").closest(".actions").style.display = closed ? "none" : "";
+  $("warnings").hidden = closed;
+  document.querySelector("main > footer").textContent = closed
+    ? "Closed positions reflect imported Fidelity CSV exports. Missing values are N/A. No live quotes or trades are requested."
+    : "Values reflect the latest data supplied by Plaid, not live quotes. No trades are placed. Amounts are never combined across currencies.";
+  $("asof").textContent = closed ? "Imported Fidelity account/year exports" : state.overview?.captured_at
+    ? `Saved ${new Date(state.overview.captured_at).toLocaleString()} · ${state.overview.accounts_count} accounts · ${state.overview.positions_count} positions · data may predate capture`
+    : "No saved snapshot. Use Sync Plaid to begin.";
+  if (closed) {
+    window.mountClosedPositions(root, () => generation === state.generation, instance => tables.push(instance));
+  } else if (state.view === "Overview") {
     const gains = rows.filter((row) => !row.is_option).map(capitalGain);
     const knownGains = gains.filter((gain) => gain !== null);
     const capitalGainTotal = knownGains.length ? knownGains.reduce((sum, gain) => sum + gain, 0) : null;
@@ -839,7 +851,8 @@ views.forEach((view) => {
   button.textContent = view;
   button.onclick = () => {
     state.view = view;
-    render().catch((e) => status(e.message, true));
+    history.replaceState(null, "", view === "Closed positions" ? "/closed-positions" : "/");
+    (view !== "Closed positions" && !state.overview ? load() : render()).catch((e) => status(e.message, true));
   };
   $("nav").append(button);
 });
@@ -868,7 +881,7 @@ async function fetchSnapshot(refresh = false) {
 }
 $("sync").onclick = () => fetchSnapshot();
 $("refresh").onclick = () => fetchSnapshot(true);
-load().catch((e) => status(e.message, true));
+(state.view === "Closed positions" ? render() : load()).catch((e) => status(e.message, true));
 
 
 function renderHistoricalPerformance(root, history) {

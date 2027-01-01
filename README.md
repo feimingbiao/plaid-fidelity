@@ -111,11 +111,73 @@ Gain/loss equals ending balance minus beginning balance minus net deposits, wher
 
 Estimated annual returns compound monthly gain divided by opening balance plus half of net deposits. This assumes cash flows occur at mid-month; actual cash-flow dates and Fidelity-reported returns are absent from the CSV. Partial periods are marked with `*` and are not annualized. Returns are unavailable when the estimated capital denominator is nonpositive or consecutive balances do not join. Imported All Accounts history is USD and is not automatically spliced with Plaid account balances, which may cover different accounts.
 
+## Closed positions
+
+Open **http://127.0.0.1:5678/closed-positions** or choose **Closed positions** between **Positions** and **Options** in the dashboard navigation. The view shows full account totals with year, account, and security filters. Select a year or security to expand an account and browse its lots in 25-row pages. Totals and lot amounts include signed wash-sale adjustments. It does not fetch from Fidelity or Plaid.
+
+The performance section includes annual realized gains by export year, stock/ETF versus option gains, the 20 largest underlying-symbol contributions, and a searchable, sortable symbol table. All analysis covers the full filtered dataset, independently of lot pagination. Symbol totals combine shares and option contracts for the same underlying, with separate stock and option gain columns. Click a symbol or contribution bar to filter to its lots. Unknown gains remain N/A and are excluded from gain sums; these dollar results are not portfolio return percentages.
+
+Install the updated dependencies and restart the dashboard after updating:
+
+```bash
+pip install -r requirements.txt
+```
+
+Bulk import a directory of complete account/year CSV exports:
+
+```bash
+python scripts/import_closed_positions.py /path/to/exports --dry-run
+python scripts/import_closed_positions.py /path/to/exports
+```
+
+Every import is a **full replacement of all closed-position data**. Supply the complete historical collection on every run, including older years and all accounts you want to retain. Files omitted from the input will no longer have records in the database. Plaid snapshots, transactions, and imported balance history are separate and are not deleted.
+
+You can supply multiple files or directories. Directory scanning is nonrecursive. Each filename must end in `_YYYY.csv`. The preceding filename stem is used directly as the source account key; no account or file hashes are calculated. Years with the same stem belong to the same source account. Different source stems remain separate, even when explicitly mapped to the same connected account; their rows share the connected account label and filter.
+
+Configure every source in `.env` using `CLOSED_ACCOUNT_MAP`. Use the filename stem **without `_YYYY.csv`**, or its final account identifier, as the key. The value must be an exact, unique **Connected accounts** name or its Plaid `account_id`. For the synthetic file `Brokerage_TEST0001_2025.csv`:
+
+```dotenv
+CLOSED_ACCOUNT_MAP='{"Brokerage_TEST0001":"Example Brokerage","Retirement_TEST0002":"Example IRA"}'
+```
+
+A full-stem entry takes precedence over an account-identifier entry. The importer reads the saved Plaid accounts once and resolves every source before deleting anything. Missing mappings, missing connected accounts, and ambiguous names abort the replacement and preserve existing records. Use a Plaid ID to disambiguate duplicate account names. If no snapshot exists, sync Plaid first. No Plaid network request is made by the importer. The imported account label is the actual connected account name, not a generated hash label.
+
+CSV files are read once and validated in memory. Metadata and all prepared records are then written with one batch per table by default. For a particularly large collection, `--batch-size 1000` limits array sizes while retaining a single transaction; the default `--batch-size 0` writes all records together. Timestamped progress reports show connection/schema time, preparation, deletion, writing, and commit. Small source JSON strings are bound directly into the CLOB column, with a CLOB binding fallback for larger payloads. Progress output contains counts and timings. Mapping validation errors identify the affected filenames, the exact keys checked, and a JSON entry to merge into `CLOSED_ACCOUNT_MAP`. All unresolved sources are reported together before any deletion. These local error messages can contain private source identifiers.
+
+The replacement uses transactional DELETE, followed by batch inserts and one commit. Without schema recreation, an insertion failure rolls back the deletion and restores the previous dataset. Concurrent imports are serialized with table locks; rerun if another import holds the lock. Duplicate source/year inputs are rejected. An empty file collection cannot erase data; header-only exports require `--allow-empty`. `--dry-run` validates CSVs only and never connects to Oracle, so it does not verify the saved Plaid account mappings.
+
+Data is stored in `PF_ACCOUNTS`, `PF_CLOSED_IMPORTS`, and `PF_CLOSED_LOTS` (or the configured prefix). These three tables are rebuilt from the supplied files on every successful import, including unchanged files. Source fields remain available for troubleshooting; original CSV files are not modified. Account keys are now filename stems and may contain private identifiers. Keep real source mappings in the ignored `.env`. Older database schemas are upgraded automatically to accept longer keys and an unused nullable legacy hash column. The next full import removes old hash-based account rows. Restart the backend once after installing the changes.
+
+The account-matching panel continues to show existing matches, but full imports rebuild them from `.env`; use `.env` for persistent account mapping. Editing the mapping changes displayed labels on reload without requiring a reimport.
+
+To rebuild `CLOSED_LOTS` for the symbol/type schema change, use:
+
+```bash
+python scripts/import_closed_positions.py /path/to/exports --recreate-lots
+```
+
+This validates the files and account mappings first, then drops and recreates only the closed-lots table before loading the complete dataset. Oracle commits DDL separately: **a failure after recreation does not restore the previous closed lots**. Rerun the complete import if loading fails. Normal imports without this flag retain transactional replacement. The importer disables parallel DML for its session to avoid the parallel-operation deadlock seen during cleanup.
+
+Symbols are normalized before storage. `INO(45773H102)` becomes `INO`. An option such as `ETHU250926P120(8062929GE)` is stored as `symbol=ETHU`, `security_type=option`, and `option_symbol=ETHU250926P120`. Non-option symbols use `security_type=stock` and a null `option_symbol`; this two-category classification also puts funds/ETFs in the stock bucket. The security filter groups stock and option rows by the normalized underlying symbol. The table includes Type and Option contract columns. Original CSV values remain in the raw source fields. Unassigned wash-sale adjustments have no security type because they identify no security.
+
+Both observed Fidelity header variants are supported, including trailing empty CSV fields, `Various` acquisition dates, and unknown cost basis. Duplicate-looking lots are retained. Wash-sale adjustment rows are stored alongside their preceding lot, with separate adjustment columns; an adjustment without an associated lot is retained as an explicitly unassigned adjustment. The reported gain/loss column sums whichever of the short- and long-term gain/loss fields are present, without adding wash adjustments again. Fidelity normally fills just one term and leaves the other as a dash; that still produces a reported total. If both fields are unavailable, the total remains N/A. This calculation also fixes existing imports at read time without reimporting. Other missing values remain unavailable rather than zero. Amounts are shown as exported without assuming a currency absent from the CSV.
+
+The year filter uses the **filename/export year**, not the sale-date year. Some exports contain sale dates outside that year, including records whose acquisition date follows the sale date. Both dates are preserved without inferring a new closing date. Only imported years are listed; absent years do not imply zero activity.
+
+Validation:
+
+```bash
+python -m pytest -q
+python scripts/check_closed_positions.py
+```
+
+The browser check uses synthetic local responses and never contacts Oracle, Fidelity, or Plaid. Tests cover batching across files, rollback after a later batch fails, account matching, and the missing-term gain calculation. Oracle decimal fetching uses the [python-oracledb cursor API](https://python-oracledb.readthedocs.io/en/v3.4.0/api_manual/cursor.html); version 3.4 or later is required.
+
 ## Local storage and history
 
 Oracle stores raw account/holdings/securities payloads without credentials, transaction batches, and imported monthly history in `PF_SNAPSHOTS`, `PF_TRANSACTION_BATCHES`, and `PF_HISTORICAL_WINDOW`. All captures are retained; charts choose the final snapshot of each UTC day. Use Fetch from Plaid to save Plaid's latest available data. Use **Refresh from Fidelity** to call `/investments/refresh` first, then fetch and save updated balances and holdings. This requires Plaid refresh access and may incur Plaid refresh fees. Neither button updates separately imported historical performance. There is no background scheduler.
 
-Configure `ORACLE_USER`, `ORACLE_PASSWORD`, and `ORACLE_SERVICE` in `.env`. `ORACLE_SERVICE` accepts `host:1521/service_name` or a wallet TNS alias (`ORACLE_DSN` is also accepted). Oracle 12c or later is required. The app creates its three tables on first use; the database user needs CREATE TABLE privileges and tablespace quota. JSON payloads use CLOBs. `ORACLE_TABLE_PREFIX` defaults to `PF_` and can isolate this app from other tables.
+Configure `ORACLE_USER`, `ORACLE_PASSWORD`, and `ORACLE_SERVICE` in `.env`. `ORACLE_SERVICE` accepts `host:1521/service_name` or a wallet TNS alias (`ORACLE_DSN` is also accepted). Oracle 12c or later is required. The app creates its tables on first use; the database user needs CREATE TABLE privileges and tablespace quota. JSON payloads use CLOBs. `ORACLE_TABLE_PREFIX` defaults to `PF_` and can isolate this app from other tables.
 
 For a wallet connection, set `ORACLE_WALLET_PATH` and, if needed, `ORACLE_WALLET_PASSWORD`. Platform-specific `ORACLE_WALLET_PATH_WINDOWS` / `ORACLE_WALLET_PATH_LINUX` override the generic path. Thin mode is the default. To use an installed Oracle Instant Client, set `ORACLE_USE_THICK_CLIENT=true` and optionally `ORACLE_CLIENT_LIB_DIR`. Restart the application after changing Oracle settings. See the [python-oracledb connection documentation](https://python-oracledb.readthedocs.io/en/stable/user_guide/connection_handling.html).
 
