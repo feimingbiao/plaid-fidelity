@@ -38,6 +38,36 @@ python fidelity_test.py --dump-json
 
 The `--dump-json` form prints private financial data, so use it only locally and avoid sharing its output.
 
+## Cash Management transactions
+
+The Transactions page combines investment activity from `/investments/transactions/get`
+with posted banking activity from `/transactions/sync`, including Cash Management direct
+debits and transfers. Pending banking entries are excluded from the table and totals.
+Banking amounts retain Plaid's convention: positive is money out, negative is money in.
+The subtype is mapped to withdrawal, deposit, interest, or Fee for the existing filter.
+
+Existing Investments-only connections may need additional Transactions consent:
+
+```bash
+python connect_plaid.py --update-transactions
+```
+
+Open the printed local URL and complete Plaid Link, then use **Fetch transactions** in
+the dashboard. Update mode retains the existing access token. If your institution's
+OAuth flow requires a redirect URI, configure `PLAID_REDIRECT_URI` with a URI registered
+in your Plaid Dashboard. New connections request Transactions as an optional product.
+
+The first fetch requests up to 730 days of available banking history. Plaid may return
+an empty initial response while loading; fetch again after it finishes. Previously
+initialized Items retain their original history limit. The selected date range filters
+the saved banking cache; changing the range does not discard older cached records.
+Added, modified, and removed records and the sync cursor are saved together in Oracle's
+transaction batch, only after both feeds finish successfully. A failed fetch preserves
+the previous batch and cursor.
+
+References: [Transactions sync](https://plaid.com/docs/api/products/transactions/#transactionssync),
+[adding consent through Link update mode](https://plaid.com/docs/link/update-mode/#requesting-additional-consented-products).
+
 ## Run on this machine / WSL
 
 ```bash

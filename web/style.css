@@ -312,6 +312,11 @@ button:focus-visible, select:focus-visible, input:focus-visible, summary:focus-v
   border-right: 0;
   padding: 11px 8px;
 }
+.tabulator-row .tabulator-cell.transaction-description {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.4;
+}
 .tabulator .tabulator-header .tabulator-col .tabulator-col-content {
   padding: 12px 8px;
 }
@@ -437,3 +442,8 @@ details summary { cursor: pointer; margin-bottom: 18px; }
 }
 
 .evaluator-link {display:block; padding:12px 14px; margin-top:7px; color:#24466f; font-size:14px; text-decoration:none; border-top:1px solid #cbdcf5;}
+
+/* Transaction totals cover all filtered rows, including other pages. */
+#transactionsTable:not(.show-amount-total) .tabulator-calcs-holder {
+  display: none;
+}

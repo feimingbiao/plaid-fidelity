@@ -1,4 +1,5 @@
 """Local, desktop-browser Plaid Link setup. Run, then open the printed URL."""
+import argparse
 import json
 import os
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -10,6 +11,7 @@ from dotenv import load_dotenv, set_key
 ENV_FILE = Path(__file__).with_name('.env')
 load_dotenv(ENV_FILE)
 ORIGIN = 'http://127.0.0.1:8765'
+UPDATE_TRANSACTIONS = False
 
 
 def plaid_post(endpoint, payload):
@@ -46,8 +48,12 @@ async function post(path, body) {
       onSuccess: async (public_token) => {
         button.disabled = true;
         try {
-          await post('/exchange', {public_token});
-          status.textContent = 'Connected. Access token saved to .env. Run python fidelity.py.';
+          if (data.update_mode) {
+            status.textContent = 'Transactions access updated. Return to the dashboard and fetch transactions.';
+          } else {
+            await post('/exchange', {public_token});
+            status.textContent = 'Connected. Access token saved to .env. Start the portfolio dashboard.';
+          }
         } catch (error) {status.textContent = error.message;}
       },
       onExit: (error) => {if (error) status.textContent = error.error_message;}
@@ -58,6 +64,23 @@ async function post(path, body) {
   } catch (error) {status.textContent = error.message;}
 })();
 </script>'''
+
+
+def link_payload(update_transactions=False):
+    payload = {'client_name': 'Personal Portfolio',
+               'user': {'client_user_id': 'personal-user-1'},
+               'country_codes': ['US'], 'language': 'en'}
+    if update_transactions:
+        token = os.getenv('PLAID_ACCESS_TOKEN', '')
+        if not token.startswith('access-production-'):
+            raise ValueError('Configure the existing Production PLAID_ACCESS_TOKEN first.')
+        payload.update(access_token=token, additional_consented_products=['transactions'])
+    else:
+        payload.update(products=['investments'], optional_products=['transactions'],
+                       transactions={'days_requested': 730})
+    if os.getenv('PLAID_REDIRECT_URI'):
+        payload['redirect_uri'] = os.environ['PLAID_REDIRECT_URI']
+    return payload
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -89,13 +112,11 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError('Invalid request size')
             body = json.loads(self.rfile.read(length))
             if self.path == '/link':
-                data = plaid_post('/link/token/create', {
-                    'client_name': 'Personal Portfolio',
-                    'user': {'client_user_id': 'personal-user-1'},
-                    'products': ['investments'], 'country_codes': ['US'], 'language': 'en',
-                })
-                result = {'link_token': data['link_token']}
+                data = plaid_post('/link/token/create', link_payload(UPDATE_TRANSACTIONS))
+                result = {'link_token': data['link_token'], 'update_mode': UPDATE_TRANSACTIONS}
             elif self.path == '/exchange':
+                if UPDATE_TRANSACTIONS:
+                    return self.reply(400, json.dumps({'error': 'Update mode keeps the existing access token.'}))
                 token = body.get('public_token')
                 if not isinstance(token, str) or not token.startswith('public-'):
                     raise ValueError('Expected a public token from Plaid Link')
@@ -111,6 +132,12 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--update-transactions', action='store_true',
+                        help='Add Transactions consent to the existing connection without replacing its token.')
+    UPDATE_TRANSACTIONS = parser.parse_args().update_transactions
+    load_dotenv(ENV_FILE, override=True)
+    link_payload(UPDATE_TRANSACTIONS)
     for key in ('PLAID_CLIENT_ID', 'PLAID_SECRET'):
         if not os.getenv(key):
             raise SystemExit(f'Set {key} in .env first.')

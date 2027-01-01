@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field, model_validator
 from . import analytics, storage, closed_positions
 import options as option_evaluator
 from .history import build_history
+from .transactions import bank_transaction, display_subtype, excluded_account, is_internal
 from .config import ROOT
 from .plaid import PlaidClient, PlaidError
 
@@ -196,7 +197,25 @@ def sync_transactions(body: TransactionRange):
     if not sync_lock.acquire(blocking=False):
         raise HTTPException(409, 'A sync is already running')
     try:
-        payload = PlaidClient().transactions(body.start_date, body.end_date)
+        client = PlaidClient()
+        previous = storage.latest('transaction_batches') or {}
+        payload = client.transactions(body.start_date, body.end_date)
+        try:
+            bank = client.bank_transactions(previous.get('bank_sync'))
+        except PlaidError as error:
+            if error.code == 'ADDITIONAL_CONSENT_REQUIRED':
+                raise PlaidError('ADDITIONAL_CONSENT_REQUIRED: run python connect_plaid.py --update-transactions, '
+                                 'complete Plaid Link, then fetch transactions again', error.request_id) from error
+            raise
+        payload['transactions'] = [{**row, 'source': 'investments'} for row in payload['transactions']]
+        payload['transactions'].extend(
+            bank_transaction(row) for row in bank['transactions']
+            if not row.get('pending') and body.start_date.isoformat() <= row['date'] <= body.end_date.isoformat()
+        )
+        payload['bank_sync'] = bank
+        payload['accounts'] = bank['accounts']
+        payload['bank_update_status'] = bank['update_status']
+        # Persist the full bank cache and its cursor atomically with the displayed range.
         storage.save(payload, 'transaction_batches')
         return {'count': len(payload['transactions']), 'request_id': payload['request_id']}
     finally:
@@ -213,14 +232,32 @@ def transactions():
     if not batch:
         return {**limits, 'transactions': [], 'captured_at': None, 'note': 'No transactions fetched yet.'}
     securities = {s['security_id']: s for s in batch['securities']}
-    names = {a['account_id']: a['name'] for a in accounts()}
+    account_records = [*accounts(), *batch.get('accounts', [])]
+    names = {a['account_id']: a['name'] for a in account_records}
+    excluded_ids = {a['account_id'] for a in account_records if excluded_account(a)}
+    excluded_account_count = 0
+    excluded_internal_count = 0
     rows = []
     for t in batch['transactions']:
+        if t['account_id'] in excluded_ids:
+            excluded_account_count += 1
+            continue
+        if is_internal(t):
+            excluded_internal_count += 1
+            continue
         security = securities.get(t.get('security_id'), {})
-        rows.append({**t, 'account': names.get(t['account_id'], t['account_id']),
+        rows.append({**t, 'subtype': display_subtype(t), 'account': names.get(t['account_id'], t['account_id']),
                      'symbol': security.get('ticker_symbol'), 'security': security.get('name')})
+    rows.sort(key=lambda row: row.get('date', ''), reverse=True)
+    bank_status = batch.get('bank_update_status')
+    bank_note = (' Banking history is still loading; fetch again shortly.'
+                 if 'bank_sync' in batch and bank_status != 'HISTORICAL_UPDATE_COMPLETE' else '')
+    if 'bank_sync' not in batch:
+        bank_note = ' Fetch transactions to include Cash Management activity.'
     return {**limits, **{k: batch[k] for k in ('captured_at', 'start_date', 'end_date')},
-            'transactions': rows, 'note': 'Latest requested date range only. Plaid may still be loading historical transactions; sync again later if incomplete.'}
+            'transactions': rows, 'excluded_internal_count': excluded_internal_count,
+            'excluded_account_count': excluded_account_count,
+            'note': 'Fidelity Rewards Visa account activity is excluded. Internal journals, short/margin mark-to-market entries, core cash sweeps, and cash distributions are excluded. Short-sale borrowing fees are shown under subtype Fee. Latest requested date range only. Banking entries include posted transactions; pending entries are excluded. Banking amounts are positive for money out and negative for money in. Plaid may still be loading historical transactions; sync again later if incomplete.' + bank_note}
 
 
 @app.get('/api/diagnostics')

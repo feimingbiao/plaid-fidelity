@@ -789,12 +789,12 @@ async function render() {
       $(id).max = maxDate;
       $(id).required = true;
     }
-    $("startDate").value = data.default_start_date || localDate(start);
-    $("endDate").value = maxDate;
+    $("startDate").value = data.start_date || data.default_start_date || localDate(start);
+    $("endDate").value = data.end_date || maxDate;
     $("transactionRange").textContent = data.captured_at
       ? `Range ${data.start_date} to ${data.end_date} · fetched ${new Date(data.captured_at).toLocaleString()}`
       : "No transactions fetched yet.";
-    table(
+    const transactionTable = table(
       "transactionsTable",
       data.transactions.filter(
         (t) =>
@@ -804,16 +804,22 @@ async function render() {
       [
         col("Date", "date"),
         col("Account", "account", { minWidth: 180 }),
-        col("Description", "name", { minWidth: 240 }),
+        col("Description", "name", { width: 320, minWidth: 200, formatter: "textarea", variableHeight: true, cssClass: "transaction-description", bottomCalc: () => "Grand total" }),
         col("Symbol", "symbol"),
         col("Type", "type"),
-        col("Subtype", "subtype"),
+        col("Subtype", "subtype", { headerFilter: "list", headerFilterParams: { valuesLookup: true, clearable: true }, headerFilterFunc: "=" }),
         numeric("Quantity", "quantity", 4),
         numeric("Price", "price"),
-        numeric("Amount", "amount"),
+        { ...numeric("Amount", "amount"), bottomCalc: sumKnownGains, bottomCalcFormatter: cell => money(cell.getValue()) },
         numeric("Fees", "fees"),
       ],
+      undefined,
+      // Each page has only 25 rows; basic rendering keeps wrapped row heights stable.
+      { renderVertical: "basic" },
     );
+    transactionTable?.on("dataFiltering", filters => {
+      $("transactionsTable").classList.toggle("show-amount-total", filters.some(filter => filter.field === "subtype" && filter.value !== ""));
+    });
     $("syncTransactions").onclick = async () => {
       if (!$("startDate").reportValidity() || !$("endDate").reportValidity()) return;
       if ($("startDate").value > $("endDate").value) {
