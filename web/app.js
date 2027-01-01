@@ -19,6 +19,7 @@ const state = {
   positions: [],
   accounts: [],
   generation: 0,
+  historyWindow: "60",
 };
 const $ = (id) => document.getElementById(id);
 const escapeText = (s) =>
@@ -884,23 +885,58 @@ $("refresh").onclick = () => fetchSnapshot(true);
 (state.view === "Closed positions" ? render() : load()).catch((e) => status(e.message, true));
 
 
+function selectHistoryWindow(history, value) {
+  const latestYear = history.monthly.at(-1).month.slice(0, 4);
+  const selected = value === "all" ? history.monthly : value === "ytd"
+    ? history.monthly.filter(row => row.month.slice(0, 4) === latestYear)
+    : history.monthly.slice(-Number(value));
+  let capital = selected[0].beginning_balance;
+  let income = 0;
+  const monthly = selected.map(row => {
+    capital += row.net_flow;
+    income += row.net_income;
+    return { ...row, balance_without_trade: capital,
+      total_gain: row.ending_balance - capital, total_income: income };
+  });
+  const years = new Map();
+  for (const row of monthly) {
+    const year = row.month.slice(0, 4);
+    if (!years.has(year)) years.set(year, []);
+    years.get(year).push(row);
+  }
+  const annual = [...years].map(([year, rows]) => ({
+    year,
+    gain: rows.reduce((sum, row) => sum + row.gain, 0),
+    estimated_return_pct: rows.some(row => row.estimated_return_pct == null) ? null :
+      (rows.reduce((factor, row) => factor * (1 + row.estimated_return_pct / 100), 1) - 1) * 100,
+    partial: rows.length !== 12 || rows.some(row => row.partial),
+  }));
+  return { ...history, monthly, annual, start_date: `${monthly[0].month}-01`,
+    warnings: history.warnings.filter(warning => selected.some(row => warning.startsWith(`${row.month}:`))) };
+}
+
 function renderHistoricalPerformance(root, history) {
   if (state.currency !== history.currency) {
     root.innerHTML = empty("History is available in USD", "Select USD to view the imported All Accounts balance history.");
     return;
   }
+  const fullHistory = history;
+  history = selectHistoryWindow(history, state.historyWindow);
   const months = history.monthly;
   const last = months[months.length - 1];
   const panel = (id, title, cls = "") => `<section class="panel ${cls}"><h2>${title}</h2><div id="${id}" class="plot"></div></section>`;
   root.innerHTML =
     `<p class="note">${escapeText(history.source)} · ${escapeText(history.scope)} · ${escapeText(history.start_date)} – ${escapeText(history.end_date)} · ${months.length} monthly observations</p>` +
     cards([
+      ["Beginning balance", money(months[0].beginning_balance), `At start of ${history.start_date}`],
       ["Ending balance", money(last.ending_balance), `As of ${history.end_date}`],
-      ["Total gain / loss", money(last.total_gain), "Since the start of the imported window"],
-      ["Net contributed capital", money(last.balance_without_trade), "Initial balance plus net deposits"],
-      ["Dividends + net interest", money(last.total_income), "Cumulative income, including signed interest"],
+      ["Total gain / loss", money(last.total_gain), "Since the start of the selected window"],
+      ["Net contributed capital", money(last.balance_without_trade), "Window opening balance plus net deposits"],
+      ["Dividends + net interest", money(last.total_income), "Selected window income, including signed interest"],
+      ["Withdrawals", money(-months.reduce((sum, row) => sum + row.withdrawals, 0)), "Total withdrawn during the selected window"],
+      ["Paid interest", money(months.reduce((sum, row) => sum + Math.max(0, -row.interest), 0)), "Sum of monthly interest charges in the selected window"],
     ]) +
-    `<div class="toolbar"><label>Monthly chart window <select id="historyWindow"><option value="60">Last 5 years</option><option value="120">Last 10 years</option><option value="all">All history</option></select></label><span class="muted">Growth and annual charts show the full history. Click a legend to toggle a series.</span></div>` +
+    `<div class="toolbar"><label>Time window <select id="historyWindow"><option value="ytd">YTD</option><option value="12">Last 1 year</option>${Array.from({length: 8}, (_, i) => `<option value="${(i + 3) * 12}">Last ${i + 3} years</option>`).join("")}<option value="all">All history</option></select></label><span class="muted">Applies to all cards, charts, and monthly data. Windows end at the latest imported month; YTD starts in January of that year. Click a legend to toggle a series.</span></div>` +
     '<div class="performance-top">' +
     panel("growthChart", "Growth Over Time ($)", "performance-growth") +
     panel("annualGainChart", "Annual Gain/Loss ($)") +
@@ -989,14 +1025,16 @@ function renderHistoricalPerformance(root, history) {
   }
   bars("annualGainChart", history.annual, "gain", "Gain/Loss", true);
   bars("annualReturnChart", history.annual, "estimated_return_pct", "Estimated return", true, true);
-  const drawMonthly = () => {
-    const value = $("historyWindow").value;
-    const selected = value === "all" ? months : months.slice(-Number(value));
-    bars("incomeChart", selected, "net_income", "Dividends + net interest");
-    bars("monthlyGainChart", selected, "gain", "Gain/Loss");
+  bars("incomeChart", months, "net_income", "Dividends + net interest");
+  bars("monthlyGainChart", months, "gain", "Gain/Loss");
+  $("historyWindow").value = state.historyWindow;
+  $("historyWindow").onchange = () => {
+    state.historyWindow = $("historyWindow").value;
+    tables.forEach(t => t.destroy());
+    tables = [];
+    root.querySelectorAll(".js-plotly-plot").forEach(p => Plotly.purge(p));
+    renderHistoricalPerformance(root, fullHistory);
   };
-  $("historyWindow").onchange = drawMonthly;
-  drawMonthly();
   const details = root.querySelector("details");
   details.addEventListener("toggle", () => {
     if (details.open && !$("importedHistoryTable").classList.contains("tabulator")) {
